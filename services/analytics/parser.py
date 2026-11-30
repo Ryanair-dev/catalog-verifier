@@ -163,6 +163,17 @@ def parse_source_rows(
     search_title_col = _col_int(mapping, "search_title")
     brand_col        = _col_int(mapping, "brand")
 
+    # A column number past the header row's last column means the mapping came from a different
+    # file (the wizard used to keep the previous file's picks) -- every value would read as blank.
+    width = len(headers)
+    for key, col in (("UPC", upc_col), ("Item ID", itemid_col), ("Title", title_col),
+                     ("Search Title", search_title_col), ("Brand", brand_col)):
+        if col is not None and col >= width:
+            from services.analytics.file_validation import CatalogRejected
+            raise CatalogRejected(
+                f"The {key} column picked in step 3 (column {col + 1}) doesn't exist in this file, which "
+                f"has {width} columns. Go back to step 3 and map the columns again.")
+
     brand_clean = (brand or "").strip()
 
     parsed: list[SourceRow] = []

@@ -4089,12 +4089,16 @@
   // Title-only options panel toggle — now lives inside wizard step 4.
   const _titleCb   = $("#awiz-search-title");
   const _titleOpts = $("#awiz-title-opts");
-  if (_titleCb && _titleOpts) {
-    _titleCb.addEventListener("change", () => {
-      _titleOpts.classList.toggle("hidden", !_titleCb.checked);
-      _updateAiCostHint();
-    });
+  // The AI vendor title reader only feeds Title search, so it's offered only when Title is picked.
+  function _syncTitleOnlyOptions() {
+    const on = !!$("#awiz-search-title")?.checked;
+    $("#awiz-title-opts")?.classList.toggle("hidden", !on);
+    $("#awiz-title-ai-clean-row")?.classList.toggle("hidden", !on);
+    const ai = $("#awiz-title-ai-clean");
+    if (!on && ai && ai.checked) { ai.checked = false; ai.dispatchEvent(new Event("change")); }
+    _updateAiCostHint();
   }
+  if (_titleCb) _titleCb.addEventListener("change", _syncTitleOnlyOptions);
   $("#awiz-title-ai-clean")?.addEventListener("change", _updateAiCostHint);
 
   function _formatEstimateDuration(seconds) {
@@ -6522,6 +6526,15 @@
   // Apply a preview response to state.awiz.
   function _applyAwizPreview(j, file) {
     if (!state.awiz || !j) return;   // wizard closed mid-load, or empty response
+    // A new file or sheet has different columns: drop the previous picks (they're column
+    // numbers), or step 3 shows them as already mapped and the run reads the wrong / empty
+    // columns -- what blanked every UPC on run 270 (2026-11-30).
+    state.awiz.mapping = { upc: "", itemid: "", title: "", search_title: "" };
+    state.awiz.brandMode = "text";
+    state.awiz.passthroughCols = new Set();
+    const ptList = $("#awiz-passthrough-list");
+    if (ptList) Array.from(ptList.querySelectorAll(".pt-pill")).forEach(p => p.remove());
+    $("#awiz-passthrough-empty")?.classList.remove("hidden");
     state.awiz.preview = j;
     state.awiz.sheets = j.sheets || [];
     state.awiz.selectedSheet = j.active_sheet || "";
@@ -6961,7 +6974,10 @@
       }
       return "";
     };
-    if (!m.upc)    m.upc    = hit(/^(upc|ean|gtin|barcode)/);
+    // UPC: a header starting with the word wins; else one containing it ("Item GTIN"), skipping
+    // case / inner / display / pallet barcodes (P&G files have Case, Inner Pack and Display GTIN too).
+    if (!m.upc)    m.upc    = hit(/^(upc|ean|gtin|barcode)/) ||
+                              hit(/^(?!.*(case|inner|display|pallet|carton|master|outer|shipper)).*(upc|ean|gtin|barcode)/);
     if (!m.itemid) m.itemid = hit(/(itemid|itemnum|partnum|partno|sku|manuf|mpn|model)/);
     if (!m.title) {
       // Pick the real product-title/description column. Skip supplier/company/number
@@ -7118,9 +7134,7 @@
     // Reset wizard step-4 checkboxes to default: UPC + ItemID checked, Title unchecked.
     // (We only touch the Title-options panel visibility here; submitAwiz reads
     // the actual checkbox state.)
-    const ti = $("#awiz-search-title");
-    const op = $("#awiz-title-opts");
-    if (ti && op) op.classList.toggle("hidden", !ti.checked);
+    _syncTitleOnlyOptions();
   });
 
   // =========================================================================

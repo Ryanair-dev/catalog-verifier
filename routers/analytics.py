@@ -2032,6 +2032,8 @@ async def create_analytics_run(
         raise HTTPException(status_code=400, detail="mapping must be a JSON object")
     if not isinstance(methods_list, list) or not methods_list:
         raise HTTPException(status_code=400, detail="search_methods must be a non-empty JSON array")
+    if "Title" not in methods_list:
+        ai_clean_titles = False      # the AI title reader only feeds Title search (user rule 2026-11-30)
     scoring_method = scoring_method.strip().lower()
     if scoring_method not in SCORING_METHODS:
         raise HTTPException(
@@ -2076,6 +2078,13 @@ async def create_analytics_run(
             status_code=400,
             detail="No catalog rows found after applying your column mapping. "
                    "Check the header row and UPC / Item ID / Title columns.",
+        )
+    if methods_list == ["UPC"] and not any((r.upc or "").strip() for r in rows):
+        raise HTTPException(
+            status_code=400,
+            detail="Only \"Search by UPC\" is picked, but none of the rows has a usable UPC in the "
+                   "column mapped as UPC, so nothing would be searched. Check the UPC column in step 3 "
+                   "(or add Item ID / Title search).",
         )
  
     # ── Deduplicate catalog rows ─────────────────────────────────────────────

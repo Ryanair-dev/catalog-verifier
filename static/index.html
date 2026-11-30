@@ -3291,7 +3291,7 @@
           <div class="mb-4 p-3 rounded-lg" style="border:1px solid #e2e8f0;background:#fcfcfd;">
             <div class="text-xs font-semibold mb-1" style="color:#334155;">AI helpers <span style="font-weight:400;color:#64748b;">(optional · each one costs API credits · if a provider is out of credits or down, the run continues without that step and the run page tells you)</span></div>
             <div class="flex flex-wrap gap-x-8 gap-y-3 mt-2">
-              <label class="flex items-start gap-2 text-xs cursor-pointer" style="color:#475569; max-width:360px;">
+              <label id="awiz-title-ai-clean-row" class="hidden flex items-start gap-2 text-xs cursor-pointer" style="color:#475569; max-width:360px;">
                 <input type="checkbox" id="awiz-title-ai-clean" style="margin-top:2px;" />
                 <span><b>AI vendor title reader &amp; search keywords</b> <span id="awiz-ai-cost-hint" style="display:none; margin-left:4px; padding:1px 6px; background:#fef9c3; color:#854d0e; border:1px solid #fde68a; border-radius:4px; font-weight:600; white-space:nowrap;"></span><br />Reads every vendor title once: creates <b>Search Keyword</b> and <b>Search Keyword + Spec</b>, extracts brand, size and model, and decodes abbreviations and codes the word lists miss (e.g. SN = satin nickel). The keywords drive Title search and matching; the decoded words and attributes are used when scoring. Uses Claude Haiku, or OpenAI GPT-4o-mini when there is no Anthropic key.</span>
               </label>
@@ -3325,7 +3325,7 @@
   <!-- Each script exactly once: a second app.js / create_po.js tag runs the whole app twice
        (two click handlers per button, e.g. two runs created per "Start run"). -->
   <script src="https://unpkg.com/@lottiefiles/lottie-player@2.0.8/dist/lottie-player.js"></script>
-  <script src="/static/app.js?v=81"></script>
+  <script src="/static/app.js?v=83"></script>
   <script src="/static/families.js?v=10"></script>
   <script src="/static/create_po.js?v=28"></script>
 </body>
