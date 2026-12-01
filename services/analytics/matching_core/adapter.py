@@ -180,24 +180,66 @@ def score_export_pair(
     result = score_models(offer, candidate, method=method, mode=mode)
     scores = result_to_scores(result, method, offer, candidate)
     first = {k: (v[0] if isinstance(v, (list, tuple)) and v else v) for k, v in (candidate.attributes or {}).items()}
-    _add_pack(scores, {"title": offer.raw_text or offer.title or "", "upc": offer.upc, "itemid": offer.mpn},
-              {**first, "asin": candidate.asin, "title": candidate.title or ""})
+    info = _pack_info({"title": offer.raw_text or offer.title or "", "upc": offer.upc, "itemid": offer.mpn},
+                      {**first, "asin": candidate.asin, "title": candidate.title or ""})
+    scores["pack"] = info
+    scores["effective_pack"] = info.get("multiplier")
     return scores, ("not_approved" if result.verdict is Verdict.REJECTED else result.verdict.value)
 
 
-def _add_pack(scores: dict[str, Any], source: dict[str, Any], amazon: dict[str, Any],
-              extracted: dict[str, Any] | None = None) -> None:
-    """Vendor units per Amazon sale (services/analytics/pack_multiplier.py), computed once per pair:
+def _line_fit_upgrade(result: MatchResult, source: dict[str, Any], offer: Offer, candidate: Candidate,
+                      gate: dict[str, Any] | None = None) -> MatchResult:
+    """Cascade reached only its weak title fallback because Amazon's title is long ("Pain Relief Cream, Menthol
+    Cream for Arthritis, Knee, Neck ... 3 oz (2 Pack)" vs "Cream Jar 3 oz."): when the brand agrees, no attribute
+    differs and the listing names exactly this row's product line among all lines of the vendor file
+    (product_line.LineIndex.only_best_fit), trust the title like rule 5 (90).  The shared variant gate still
+    runs after this, so any size / color / count difference still sends it to Review or rejects it."""
+    from services.analytics.matching_core.matching.product_line import index_for
+    s = result.signals or {}
+    if (not any(str(r).startswith("rule:fallback") for r in result.reasons) or not s.get("brand")
+            or s.get("attrs_mismatched") or "mpn_field_conflict" in result.reasons):
+        return result
+    index = index_for(source.get("run_id"))
+    boxes = (gate or {}).get("boxes") or {}
+    if any(v == "mismatch" for v in boxes.values()):
+        return result                 # any attribute in conflict (even one the gate only notes): no title trust
+    # only a match that can TELL SIBLINGS APART unlocks them: the printed count or the color. A shared value
+    # (both gel tubes are 4 oz) proves nothing, and unlocked wrong colors on it (eval, 2026-11-30).
+    confirmed = any(boxes.get(b) == "match" for b in ("units", "color"))
+    if not index or not index.only_best_fit(offer.raw_text or offer.title, offer.brand, candidate.title, confirmed):
+        return result
+    reasons = ["rule:5b_line_fit" if str(r).startswith("rule:fallback") else r for r in result.reasons]
+    return result.model_copy(update={"confidence": 90.0, "verdict": Verdict.VERIFIED, "reasons": reasons})
+
+
+def _title_trust_check(result: MatchResult, source: dict[str, Any], offer: Offer, candidate: Candidate) -> MatchResult:
+    """Rule 5 (title similarity alone made 90): when the vendor file says the listing could be ANOTHER row's
+    product, or the listing is a bundle, a person decides (Review 89).  BIOFREEZE 2026-11-30: a "Cream +
+    Overnight Cream" bundle and a Roll-On listing on the Gel Tube row were approved on the title alone."""
+    if result.verdict is not Verdict.VERIFIED or not any(str(r) == "rule:5_fuzzy72" for r in result.reasons):
+        return result
+    from services.analytics.matching_core.matching.product_line import index_for
+    index = index_for(source.get("run_id"))
+    conflict = index.title_trust_conflict(offer.raw_text or offer.title, offer.brand, candidate.title) if index else None
+    if not conflict:
+        return result
+    return result.model_copy(update={
+        "confidence": 89.0, "verdict": Verdict.REVIEW,
+        "reasons": list(result.reasons) + [f"title_trust_{conflict}"]})
+
+
+def _pack_info(source: dict[str, Any], amazon: dict[str, Any],
+               extracted: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Vendor units per Amazon sale (services/analytics/pack_multiplier.py), computed once per pair: goes into
     scores["pack"] (number, sure / probably / not sure, why) and scores["effective_pack"] (the number; read by
-    the runner, Verify, Scans and the Keepa matcher). Never breaks scoring."""
+    the runner, Verify, Scans and the Keepa matcher), and tells the barcode cap when the listing is a multipack.
+    Never breaks scoring."""
     try:
         from services.analytics import pack_multiplier
-        info = pack_multiplier.compute(source, amazon, extracted)
+        return pack_multiplier.compute(source, amazon, extracted)
     except Exception as exc:  # noqa: BLE001
         logging.getLogger(__name__).warning("[adapter] pack failed for %s: %s", amazon.get("asin"), exc)
-        info = {"multiplier": None, "status": "not_sure", "why": "Could not work out the pack."}
-    scores["pack"] = info
-    scores["effective_pack"] = info.get("multiplier")
+        return {"multiplier": None, "status": "not_sure", "why": "Could not work out the pack."}
 
 
 def score_pair(
@@ -246,13 +288,20 @@ def score_pair(
         )
         gate = (gate_for_pair(source, normalized, extracted, barcode_confirmed=barcode_ok)
                 if unified_attrs_enabled() else None)
+        if method == "cascade":
+            result = _line_fit_upgrade(result, source, offer, candidate, gate)
+            result = _title_trust_check(result, source, offer, candidate)
         if gate:
             result = apply_gate(result, gate)
     # UPC differs, but brand + exact part number + title match: a likely match that needs a check.  With the
     # run's LLM verifier on it stays approved (the verifier audits every approval; flagged -> Review); without
     # it, nobody checks it, so it goes to Review.
     upc_unconfirmed = "upc_unconfirmed" in result.reasons
-    needs_check = (upc_unconfirmed and result.verdict is Verdict.VERIFIED
+    pack_info = _pack_info(source, normalized, extracted)
+    # a MULTIPACK listing carries its own barcode, never the single unit's, so there a differing barcode is
+    # expected and is no reason for a person to check (2026-11-30, BIOFREEZE: 2- and 3-packs held at 89)
+    multipack = (pack_info.get("multiplier") or 1) > 1 and pack_info.get("status") in ("confirmed", "sure", "probably")
+    needs_check = (upc_unconfirmed and result.verdict is Verdict.VERIFIED and not multipack
                    and not _run_has_verifier(source.get("run_id")))
     if needs_check:
         result = result.model_copy(update={
@@ -260,7 +309,8 @@ def score_pair(
             "reasons": list(result.reasons) + ["upc_unconfirmed_needs_check"],
         })
     scores = result_to_scores(result, method, offer, candidate)
-    _add_pack(scores, source, normalized, extracted)
+    scores["pack"] = pack_info
+    scores["effective_pack"] = pack_info.get("multiplier")
     scores["mpn_brand_match"] = mpn_brand_match
     if family:
         scores["brand_family"] = f"{family[0]} → {family[1]}"      # shown in the reason; listed on the run page
@@ -626,8 +676,18 @@ def _ur_apply(scores, verdict, source, normalized, extracted, barcode_ok):
         # the vendor file has a column for it with a value: the vendor row DOES state it (the reader just missed it)
         in_file = any(_ur_column_states(source.get("raw"), b) for b in unstated)
         move = None
+        # the vendor file has no other version of this row's product: "the listing states X, the vendor row
+        # does not" cannot mean a wrong version here, so an approval stands (2026-11-30, BIOFREEZE)
+        pinned = False
+        try:
+            from services.analytics.matching_core.matching.product_line import index_for
+            index = index_for(source.get("run_id"))
+            pinned = bool(index and index.sole_product(source.get("title"),
+                                                       source.get("brand") or (extracted or {}).get("brand")))
+        except Exception:  # noqa: BLE001
+            pinned = False
         if unstated and not explicit and not in_file:
-            if verdict == "verified" and not barcode_ok:
+            if verdict == "verified" and not barcode_ok and not pinned:
                 move = "demote"
             elif verdict == "not_approved":
                 kinds = _ur_scorer_kinds(scores)

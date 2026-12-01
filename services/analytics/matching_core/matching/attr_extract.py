@@ -99,6 +99,14 @@ def _tokens(text: Any) -> list[str]:
     return [spelling.get(t, t) for t in re.findall(r"[a-z0-9]+", glued.lower())]
 
 
+_NEGATED_RE = re.compile(r"\b(?:non|no|without|free\s+of)[-\s]+([a-z]+)\b|\b([a-z]+)[-\s]?free\b")
+
+
+def _negated_words(text: str) -> frozenset[str]:
+    """Words the text explicitly says are NOT there: "Non-Menthol" / "menthol-free" -> {"menthol"}."""
+    return frozenset(g for m in _NEGATED_RE.finditer(str(text or "").lower()) for g in m.groups() if g)
+
+
 def _read_words(text: Any, vocab: frozenset[str], skip: frozenset[str] = frozenset()) -> str | None:
     seen: list[str] = []
     for tok in _tokens(text):
@@ -414,7 +422,7 @@ class _Bag:
             return
         self.items.setdefault(field, []).append((value, source))
 
-    def add_text(self, text: Any, source: str, skip_flavor_scent: frozenset[str] = frozenset(),
+    def add_text(self, text: Any, source: str, skip_flavor_scent: frozenset[str] = frozenset(),  # noqa: C901
                  words: bool = True) -> None:
         """Read the boxes that can be read from free text.  words=False (used for SIZE fields) reads only
         sizes, volumes, weights and counts, never color / flavor / scent / shade / gender words: the word
@@ -426,9 +434,12 @@ class _Bag:
             self.add("color", _read_words(t, _words("color_words")), source)
             if self._read("flavor", source):
                 self.add("flavor", _read_words(t, _words("flavor_words"), skip_flavor_scent), source)
+            negated = _negated_words(t)                  # "Non-Menthol", "fragrance-free" (2026-11-30): an
+            if negated & _words("scent_words"):          # explicit negation is deliberate, read in any category
+                self.add("scent", "unscented", source)
             if self._read("scent", source):
                 scent_skip = skip_flavor_scent | _words("flavor_words")
-                self.add("scent", _read_words(t, _words("scent_words"), scent_skip), source)
+                self.add("scent", _read_words(t, _words("scent_words") - negated, scent_skip), source)
             if self._read("shade", source):
                 codes = _shade_codes(t)
                 self.add("shade_code", "/".join(codes) or None, source)

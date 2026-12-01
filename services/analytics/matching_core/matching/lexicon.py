@@ -211,6 +211,7 @@ cola
 
 _DEFAULTS["scents"] = """
 # word   (one per line)
+menthol
 lavender
 eucalyptus
 pine
@@ -387,6 +388,8 @@ toesocks
 toe
 set
 kit
+colorless
+colourless
 """
 
 _DEFAULTS["finishes"] = """

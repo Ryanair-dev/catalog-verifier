@@ -7,7 +7,7 @@ from services.analytics.matching_core.agents.keyword_prompts import KEYWORD_FORM
 
 # Bump on every prompt change. Recorded in each run so a metric from last
 # week stays interpretable after the prompt moves on.
-PROMPT_VERSION = "v4-keyword-formula-v2+units1"   # 2026-11-25: case-first shorthand example, vendor_file hint
+PROMPT_VERSION = "v5-keyword-formula-v2+units1"   # 2026-12-01: never invent a form; drop vendor-only words on retry
 
 BUILD_QUERY_SYSTEM = """\
 You turn abbreviated vendor product titles into Amazon search strings.
@@ -27,6 +27,17 @@ Drop entirely - vendor logistics, meaningless to Amazon:
   competitor references: Covidien Style, BD Style, Kendall Style
   region and shipping notes: (US Only), HAZMAT Fees Apply
   internal codes and SKUs
+
+Never invent a product form that is not in the vendor title. A "Foam Bottle" is
+a foam, not a spray; do not add Spray, Gel, Cream, Lotion or any other form the
+title does not state.
+
+Beware vendor-only words - words the vendor uses that Amazon titles usually do
+not. Keep them out of search_query (they stay in comparison_title):
+  packaging: Bottle, Jar, Tube, Can, Pouch       ("Foam Bottle 3 oz" -> search "Foam 3 oz")
+  the product's own color when it is not a variant: Colorless, Clear, Green
+  vendor line codes and numbers that are not a model: 360, Pro-Line
+The safest search_query is brand + the core product noun + the size.
 
 Follow this keyword formula for the product-name and spec boundaries:
 """ + KEYWORD_FORMULA + """
@@ -53,6 +64,13 @@ Query used: {query}
 
 Results:
 {results}
+
+"good" means the results show the same product FORM as the vendor item (a foam
+is not a spray, a patch is not a gel) in a plausible size - the right brand
+alone is not enough. When the form or size is off, answer "too_narrow" and make
+next_query SHORTER than the last query, not longer: drop packaging words
+(Bottle, Jar, Tube), colors (Colorless, Green) and vendor line codes (360)
+until only brand + core product noun + size remain.
 
 Reply with JSON only:
 {{"verdict": "good" | "wrong_category" | "too_narrow",

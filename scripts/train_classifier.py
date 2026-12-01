@@ -7,20 +7,7 @@ Train the gradient-boosted classifier, test it the way the app scores, and save 
     python scripts/train_classifier.py --basic          # only the 15 basic features (compare / roll back)
 
 Features: the 15 basic ones + 3 title features (letter similarity, shorter title inside the longer one, vendor
-numbers missing on Amazon), picked by scripts/feature_search.py on 2026-11-24 (vendors left out: avg precision
-0.60 -> 0.74, matches found 104 -> 118, wrong approvals 43 -> 44). The letter-pattern table they need is learned
-from all titles of the eval set (no labels) and saved inside the model file; the app reads it from there.
-
-What it prints for the NEW classifier, the LIVE classifier and the two rule scorers (weighted, cascade),
-all on the same pairs: approved / review / rejected, wrong approvals, correct pairs rejected.
-
-Rules this script keeps:
-  - Test pairs are never seen in training, and every candidate of one vendor item stays on the same side.
-    (Pairs of one item are near-copies; splitting them makes the score look better than reality.)
-  - The new model is tested through the app's own path: same 0.5 / 0.2 thresholds, same variant check.
-  - The LIVE model was trained on (some of) these pairs, so its numbers look better than they are.
-  - The saved model is trained on ALL pairs and carries a record of the data it saw.
-  - Nothing goes live without --promote.  The old model is kept as classifier.prev.pkl.
+numbers missing on Amazon).
 """
 from __future__ import annotations
 
