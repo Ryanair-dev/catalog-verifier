@@ -146,7 +146,10 @@ async def analytics_preview(
     try:
         sniff_file(filename, data)
         sheets = _get_sheet_names(filename, data)
-        resolved_sheet = sheet_name if (sheet_name and sheet_name in sheets) else ""
+        # Read a NAMED sheet, never "whatever tab Excel saved as active": the preview labels and
+        # the run reads it by name, so an unnamed read showed one sheet and ran another (P&G file:
+        # active tab PLOG, 102 cols, vs first tab Offer, 13 cols -- 2026-12-01). First sheet, as Create SKUs does.
+        resolved_sheet = sheet_name if (sheet_name and sheet_name in sheets) else (sheets[0] if sheets else "")
         rows = _parse_raw_rows(filename, data, sheet_name=resolved_sheet)
         if not rows:
             raise CatalogRejected("File appears to be empty.")
