@@ -139,7 +139,9 @@ def gate_from_boxes(vendor: dict[str, dict], amazon: dict[str, dict],
         # a color name the word library cannot place (poseidon) only goes to review
         if colors_relation(vendor["color"]["value"], amazon["color"]["value"]) == "different":
             hard.append("color_mismatch")
-        else:
+        elif not variant_confirmed:
+            # an unplaceable color word is a question for a person - unless the exact variant is already proven
+            # (matching barcode, unique part number, or the file's only product of its kind)
             soft.append("color_name_differs")
     if boxes.get("units") == "mismatch":
         hard.append("count_mismatch")
@@ -158,7 +160,10 @@ def gate_from_boxes(vendor: dict[str, dict], amazon: dict[str, dict],
         soft.extend(r for r in ai_only if r not in soft)
     if not variant_confirmed:                      # a confirmed UPC / unique part number pins the exact variant
         open_boxes = [b for b in _VARIANT_BOXES
-                      if amazon.get(b) and not vendor.get(b) and (allowed is None or b in allowed)]
+                      if amazon.get(b) and not vendor.get(b) and (allowed is None or b in allowed)
+                      # menthol is in nearly every cooling product: a listing saying it while the vendor row
+                      # does not is no open question (a real contradiction, non-menthol, still counts)
+                      and not (b == "scent" and str(amazon[b].get("value")) == "menthol")]
         if open_boxes:
             soft.append("variant_not_stated")
         if category_check_enabled() and gap is not None and gap >= CATEGORY_FAR:
@@ -192,7 +197,9 @@ def gate_for_pair(source: dict, normalized: dict, extracted: dict | None,
             line, strong = index.assess(source.get("title"),
                                         source.get("brand") or (extracted or {}).get("brand"),
                                         normalized.get("title"))
-        variant_ok = barcode_confirmed or (part_number_ok and part_number_pins_variant(source, normalized))
+        variant_ok = (barcode_confirmed or (part_number_ok and part_number_pins_variant(source, normalized))
+                      or bool(index and index.sole_product(source.get("title"),
+                                                           source.get("brand") or (extracted or {}).get("brand"))))
         return gate_from_boxes(v["fields"], a["fields"], barcode_confirmed, conflict, categories, line, strong,
                                variant_confirmed=variant_ok, mpn_confirmed=part_number_ok)
     except Exception:  # noqa: BLE001 - a failure here must never break a run

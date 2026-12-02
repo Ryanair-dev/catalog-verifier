@@ -49,6 +49,16 @@ def _count_value(fields: dict[str, dict]) -> float | None:
     return n if n and n > 1 else None
 
 
+def _pack_value(fields: dict[str, dict]) -> float:
+    """How many packages the side says it holds ("Pack of 3" -> 3); 1 when it says none."""
+    box = fields.get("pack") or fields.get("bundle")
+    try:
+        n = float(box["value"]) if box else 1.0
+    except (TypeError, ValueError):
+        return 1.0
+    return n if n > 1 else 1.0
+
+
 def _within(a: float, b: float, tolerance: float) -> bool:
     return abs(a - b) <= tolerance * max(abs(a), abs(b), 1e-9)
 
@@ -95,6 +105,10 @@ def compare_boxes(vendor: dict[str, dict], amazon: dict[str, dict],
         if (vendor.get("count") or {}).get("conflict") or (amazon.get("count") or {}).get("conflict"):
             out["units"] = "unknown"
         elif _within(vc, ac, 0.10):
+            out["units"] = "match"
+        elif _within(ac, vc * _pack_value(amazon), 0.10) or _within(vc, ac * _pack_value(vendor), 0.10):
+            # one side's count is the TOTAL of its packs: Amazon "5 Per Box, Pack Of 3" + unit_count 15 vs the
+            # vendor's 5 ct (15 = 3 x 5). Same product, other pack size (2026-11-30, BIOFREEZE offer)
             out["units"] = "match"
         else:
             out["units"] = "unknown" if _same_physical_size(vendor, amazon) else "mismatch"

@@ -2611,10 +2611,13 @@ def _agent_tried_rows(run_id: int) -> dict[int, bool]:
 
 
 def _fallback_targets(run_id: int, include_tried: bool = False) -> tuple[list[SourceRow], int, int]:
-    """(rows to send, rows with no candidates, rows skipped because the agent already searched them)."""
+    """(rows to send, rows with nothing USABLE, rows skipped because the agent already searched them).
+    A row counts as covered only when something is Approved or in Review: a row whose every candidate was
+    rejected has nothing a person can use, so it is searched again (Kate, 2026-11-30)."""
     with _with_conn() as conn:
         found = {int(r[0]) for r in conn.execute(
-            "SELECT DISTINCT row_idx FROM analytics_candidates WHERE run_id=?", (run_id,)).fetchall()}
+            "SELECT DISTINCT row_idx FROM analytics_candidates WHERE run_id=? "
+            "AND verdict IN ('verified','review')", (run_id,)).fetchall()}
     tried = _agent_tried_rows(run_id)
     not_found = [r for r in _load_source_rows(run_id) if r.row_idx not in found]
     targets = [r for r in not_found
@@ -2724,11 +2727,20 @@ def _post_fallback_job(run_id: int, stop: threading.Event, include_tried: bool =
         run = _run_settings(run_id)
         targets, _not_found, _skipped = _fallback_targets(run_id, include_tried)
         _set_post_ai(run_id, total=len(targets), done=0,
-                     message=f"Searching {len(targets):,} rows with no candidates")
+                     message=f"Searching {len(targets):,} rows with nothing usable")
         with database._LOCK, _with_conn() as conn:          # the run page shows the query-agent stats
             conn.execute("UPDATE analytics_runs SET use_query_agent=1 WHERE id=?", (run_id,))
         if not targets:
-            _finish_post_ai(run_id, step, False, "Nothing to search: every row has candidates")
+            _finish_post_ai(run_id, step, False, "Nothing to search: every row has an approved or review candidate")
+            return
+        adopted = _adopt_family_candidates(run_id, targets, run)
+        if adopted:
+            targets, _nf, _sk = _fallback_targets(run_id, include_tried)   # adopted rows may be covered now
+            _set_post_ai(run_id, total=len(targets),
+                         message=f"{adopted} adopted from Amazon families; searching {len(targets):,} rows")
+        if not targets:
+            _finish_post_ai(run_id, step, False,
+                            f"Done: {adopted} candidates adopted from Amazon families, nothing left to search")
             return
         candidates_by_row: dict[int, list[tuple[dict, str]]] = {}
         extracted = _load_extracted_brands(run_id)
@@ -2756,13 +2768,99 @@ def _post_fallback_job(run_id: int, stop: threading.Event, include_tried: bool =
                 if fatal:
                     break
         stopped = stop.is_set() or done < len(targets)
+        misses = 0 if stopped else _closest_miss_pass(run_id)
         _finish_post_ai(run_id, step, stopped,
                         f"{'Stopped' if stopped else 'Done'}: searched {done:,} of {len(targets):,} rows, "
-                        f"{found:,} found candidates")
+                        f"{found:,} found candidates"
+                        + (f", {adopted} adopted from families" if adopted else "")
+                        + (f", {misses} closest misses moved to Review" if misses else ""))
     except Exception as exc:  # noqa: BLE001
         log.exception("Post-run query fallback failed for run %s", run_id)
         _note_step_crash(run_id, POST_AI_LABELS[step], exc)
         _set_post_ai(run_id, status="error", message=f"{type(exc).__name__}: {exc}"[:300])
+
+
+def _adopt_family_candidates(run_id: int, targets: list[SourceRow], run: dict) -> int:
+    """A row with nothing usable tries the listings OTHER rows found that Amazon itself groups with this row's
+    own candidates (same parent_asin, one product family: the Colorless roll-on is a family member of the Green
+    roll-ons).  No new search: the listings are already in the run; they are scored for this row normally.
+    Returns how many were adopted (Kate's family idea, 2026-11-30)."""
+    adopted = 0
+    try:
+        with _with_conn() as conn:
+            rows = conn.execute(
+                "SELECT row_idx, asin, data_json FROM analytics_candidates WHERE run_id=?", (run_id,)).fetchall()
+        parents: dict[int, set[str]] = {}
+        by_asin: dict[str, dict] = {}
+        on_row: dict[int, set[str]] = {}
+        for r in rows:
+            try:
+                amazon = (json.loads(r["data_json"] or "{}") or {}).get("amazon") or {}
+            except Exception:  # noqa: BLE001
+                continue
+            on_row.setdefault(int(r["row_idx"]), set()).add(r["asin"])
+            p = amazon.get("parent_asin") or ""
+            if p:
+                parents.setdefault(int(r["row_idx"]), set()).add(p)
+                by_asin.setdefault(r["asin"], amazon)
+        extracted = _load_extracted_brands(run_id)
+        for row in targets:
+            own = parents.get(row.row_idx) or set()
+            if not own:
+                continue
+            pool = [a for a, am in by_asin.items()
+                    if (am.get("parent_asin") or "") in own and a not in on_row.get(row.row_idx, set())]
+            if not pool:
+                continue
+            items = [(dict(by_asin[a]), "Family") for a in pool]
+            _vet_and_store(run_id, [row], {row.row_idx: items}, extracted,
+                           int(run.get("max_rank") or 0), int(run.get("min_rank") or 0),
+                           run.get("vetting_mode") or "cpg", "Family adoption: scoring",
+                           run.get("scoring_method") or "weighted")
+            adopted += len(pool)
+    except Exception:  # noqa: BLE001 - adoption must never break the search step
+        log.exception("Family adoption failed for run %s", run_id)
+    return adopted
+
+
+def _closest_miss_pass(run_id: int) -> int:
+    """Rows that STILL have nothing usable show their best rejected candidate in Review, clearly labeled, so a
+    person sees the nearest miss and knows the row needs hand-searching (no confidence floor by Kate's choice,
+    2026-11-30).  Returns how many rows got one."""
+    moved = 0
+    try:
+        targets, _nf, _sk = _fallback_targets(run_id, include_tried=True)
+        with database._LOCK, _with_conn() as conn:
+            for row in targets:
+                best = conn.execute(
+                    "SELECT asin, data_json FROM analytics_candidates WHERE run_id=? AND row_idx=? "
+                    "AND verdict='not_approved' ORDER BY confidence DESC LIMIT 1",
+                    (run_id, row.row_idx)).fetchone()
+                if not best:
+                    continue
+                try:
+                    data = json.loads(best["data_json"] or "{}") or {}
+                except Exception:  # noqa: BLE001
+                    data = {}
+                scores = data.setdefault("scores", {})
+                scores["closest_miss"] = True
+                note = ("Closest miss: the search found nothing better for this row - this is the nearest "
+                        "rejected candidate, please check by hand.")
+                expl = scores.get("explanation")
+                if isinstance(expl, dict):
+                    expl["summary"] = f"{expl.get('summary') or ''} {note}".strip()
+                elif isinstance(expl, str):
+                    scores["explanation"] = f"{expl} {note}".strip()
+                else:
+                    scores["explanation"] = note
+                conn.execute(
+                    "UPDATE analytics_candidates SET verdict='review', data_json=? "
+                    "WHERE run_id=? AND row_idx=? AND asin=?",
+                    (json.dumps(data, ensure_ascii=False), run_id, row.row_idx, best["asin"]))
+                moved += 1
+    except Exception:  # noqa: BLE001
+        log.exception("Closest-miss pass failed for run %s", run_id)
+    return moved
 
 
 def _clean_titles_for(run_id: int, items: list[tuple[dict, str]]) -> None:
