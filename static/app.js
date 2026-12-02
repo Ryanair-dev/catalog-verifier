@@ -4602,10 +4602,13 @@
         await _fetchVerdictPage(currentTab, state.analyticsRun.page || 1);
       }
 
-      // Poll while the catalog search or scorer pipeline is active (or a post-run AI step runs).
+      // Poll while the catalog search or scorer pipeline is active (or a post-run AI step, the AI
+      // check, or the Eligibility & Storage check runs -- that one was missing, so its bar froze
+      // until a reload: the render scheduled a poll and this line cancelled it).
       _clearAnalyticsRunPoll();
       if (_runIsActive(j.run || {}) || (j.run || {}).post_ai_status === "running"
-          || (j.run || {}).ai_check_status === "Running") {
+          || (j.run || {}).ai_check_status === "Running"
+          || String((j.run || {}).elig_check_status || "").toLowerCase() === "running") {
         state.analyticsRun.poll = setTimeout(fetchAnalyticsRunDetail, 2000);
       }
     } catch (e) {

@@ -307,6 +307,12 @@ Vendor titles often put the SHIPPING CASE before the product's own size or count
 
 ## Changelog
 
+**2026-12-02** — Run page: the Eligibility & Storage progress bar froze until a reload / tab switch.
+- User: "the eligibility and storage when I click on the button ... the loading bar doesnt update until i either reload the page or leave that offer tab and come back".
+- Cause (`static/app.js fetchAnalyticsRunDetail`): `renderAnalyticsRunDetail` schedules a 2 s poll while `elig_check_status` is Running, but right after rendering `fetchAnalyticsRunDetail` calls `_clearAnalyticsRunPoll()` and only re-schedules for an active run, a post-run AI step or the AI check — the eligibility check wasn't in that list, so its poll was cancelled every time.
+- Fix: the re-schedule condition also polls while `elig_check_status` is "running". `app.js?v=84`. Static only — no restart; open pages need one refresh to load it.
+- Verified in headless Edge (CDP) on run 271 with the run-detail responses rewritten to a Running check whose count climbs (no real check, no SP-API calls, run untouched): counter 10 -> 30 -> 40 / 100 with no reload; screenshot shows the card at 50 / 100.
+
 **2026-12-01** — Real cause of run 270: the wizard previewed one sheet and ran another. (Corrects 2026-11-30's "two different files" explanation.)
 - User, after 2026-11-30's guard: "Could not start run: The UPC column picked in step 3 (column 32) doesn't exist in this file, which has 13 columns ... why does the tool say this even though it lets me pick the column".
 - Found on the actual file (`P&G Catalog PGT2 effective 11.6.26 (1).xlsx`): sheets `Offer` (13 cols, has Item GTIN + Search Keyword) and `PLOG` (102 cols), saved with **PLOG as the active tab**. `/preview` with no sheet read `wb.active` (PLOG) but reported `active_sheet = sheets[0]` ("Offer"); the wizard then sent `sheet_name="Offer"` with the run, so the user mapped PLOG's columns and the run parsed Offer. There was only ever one file. 2026-11-30's mapping-reset fix is still right for genuinely switching files; the new column-range guard is what surfaced this.
