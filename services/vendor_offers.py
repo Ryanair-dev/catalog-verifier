@@ -100,20 +100,30 @@ SELECT alt_upc AS upc, asin, amazon_pack_size, status, internally_active, source
 FROM vo_asin_listings
 WHERE alt_upc IS NOT NULL AND alt_upc <> upc;
 
+-- Cheapest offer per (upc, vendor) among the rows from that vendor's LATEST date for the UPC.
+-- offer_key includes qty_per_case, so a re-read case qty (old loader vs mailbox sync, or the
+-- vendor changing it) starts a new row and the old one lingers; ranking all rows let a stale,
+-- cheaper row win (7,714 pairs, 2026-12-02 -- e.g. Cencora $5.30 from 10-27 over $6.05 today).
+-- Old rows stay in the table as price history.
 CREATE VIEW IF NOT EXISTS vo_vendor_best_offer AS
 SELECT upc, vendor_id, vendor_name, vendor_item_id, cost, qty_per_case,
        avail_qty, description, first_seen, last_seen
 FROM (
-    SELECT vo.*, v.vendor_name,
+    SELECT cur.*,
            ROW_NUMBER() OVER (
-               PARTITION BY vo.upc, vo.vendor_id
-               ORDER BY vo.cost ASC,
-                        COALESCE(vo.avail_qty, -1) DESC,
-                        COALESCE(vo.qty_per_case, 2147483647) ASC,
-                        vo.offer_id ASC
+               PARTITION BY cur.upc, cur.vendor_id
+               ORDER BY cur.cost ASC,
+                        COALESCE(cur.avail_qty, -1) DESC,
+                        COALESCE(cur.qty_per_case, 2147483647) ASC,
+                        cur.offer_id ASC
            ) AS rn
-    FROM vo_vendor_offers vo
-    JOIN vo_vendors v ON v.vendor_id = vo.vendor_id
+    FROM (
+        SELECT vo.*, v.vendor_name,
+               MAX(vo.last_seen) OVER (PARTITION BY vo.upc, vo.vendor_id) AS latest_seen
+        FROM vo_vendor_offers vo
+        JOIN vo_vendors v ON v.vendor_id = vo.vendor_id
+    ) cur
+    WHERE cur.last_seen = cur.latest_seen
 )
 WHERE rn = 1;
 """
@@ -122,6 +132,11 @@ WHERE rn = 1;
 def init_schema() -> None:
     """Create the vo_* tables/views (idempotent) and seed the vendor list."""
     with database._LOCK, database._connect() as conn:
+        # CREATE VIEW IF NOT EXISTS never replaces an old definition: drop the pre-2026-12-02
+        # best-offer view (ranked every row, stale ones included) so it's rebuilt below.
+        row = conn.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name='vo_vendor_best_offer'").fetchone()
+        if row and "latest_seen" not in (row[0] or ""):
+            conn.execute("DROP VIEW vo_vendor_best_offer")
         conn.executescript(SCHEMA_VO)
         # Additive migration (2026-11-04): supplier label per offer, used by the
         # Cencora auto-alert's excluded-supplier filter (vendor_offers_auto_alert).

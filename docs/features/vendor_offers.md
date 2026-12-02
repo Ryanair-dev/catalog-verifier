@@ -19,6 +19,15 @@ A buy-side cross-vendor price comparison tool ("Price Desk") — ingests multipl
 
 ## Changelog
 
+**2026-12-02** — Price Desk showed stale vendor prices ("36 days behind") for ~1 in 4 vendor/UPC pairs; best offer now comes from the vendor's latest file only.
+- User: "on 792850743991 why on our price desk it says cencora is 36 days behind, when their last offer was today at 7:11AM with that item".
+- Found: Cencora had two rows for item 10229476 — key `2|10229476|792850743991|` ($5.30, qty/case blank, last seen 10-27, from the pre-mailbox loader) and `...|1` ($6.05, qty 1, avail 72, seen 12-02). `offer_key` includes `qty_per_case`, so whenever a vendor's case qty is read differently (old loader vs mailbox sync, BILO per-each vs per-case, Victory/Diamond case-size changes) a NEW row starts and the old one is never retired; `vo_vendor_best_offer` ranked ALL rows by cost, so the stale cheaper row won. Live count: 7,714 of 32,697 (upc, vendor) pairs (Victory 2,915 / BILO 2,036 / QKD 1,941 / Diamond 623 / Cencora 199), avg 39-59 days behind; e.g. BILO 000001018158 showed $2.31 (an 08-26 row divided by 12) vs today's $27.67.
+- User chose "latest only" (keep history, stop counting old rows) over deleting rows.
+- `services/vendor_offers.py`: `vo_vendor_best_offer` now ranks only rows whose `last_seen` = the vendor's MAX(last_seen) for that UPC (window `latest_seen`), same tie-break as before; `init_schema` drops the old view definition (no `latest_seen`) so it's rebuilt. Every consumer reads this view (ledger/desk, template export, auto-alert, lookup), so all follow.
+- Effect (previewed read-only, then applied to the live DB via `init_schema()`; 69,690 offer rows untouched): 7,714 prices change — 6,376 up, 0 down (old rows only won by being cheaper), rest date-only; cheapest vendor changes for 314 of 25,869 UPCs; pairs behind their vendor's latest row 7,714 -> 0. Desk API confirms 792850743991 Cencora $6.05 seen 12-02.
+- Verified: new `tests/test_vendor_best_offer_latest.py`; 62 tests pass. No restart needed for the data (view is in the DB); the code ships the migration for fresh DBs.
+- Not done: old duplicate rows are not cleaned up, and `offer_key` still includes qty_per_case (changing the key would re-key 69k rows) — the view rule makes both harmless for pricing.
+
 **2026-11-27** — "BB Fluctuation" switched to the user's buy-box-fluctuation-v2 rule (supersedes 2026-11-17d's rule).
 - User pasted the v2 skill: "here is the updated bb fluctuation thing".
 - New rule: "Fluctuates" only when the current Buy Box is >= 10% ABOVE **both** the 30d **and** the 90d Buy Box; a price below the averages is fine. A missing/0/#N/A 30d or 90d makes that comparison FALSE; blank when there's no current price (now also when it's #N/A).
