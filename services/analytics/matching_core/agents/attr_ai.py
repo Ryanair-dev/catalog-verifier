@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import os
 import random
 import re
@@ -111,17 +112,26 @@ def _parse_json(text: str) -> dict:
     return {}
 
 
-def _client():
-    key = os.getenv("ANTHROPIC_API_KEY")
-    if not key:
-        raise RuntimeError("ANTHROPIC_API_KEY is not set (put it in .env)")
-    from anthropic import Anthropic
-    return Anthropic(api_key=key, max_retries=3, timeout=90.0)
+OPENAI_MODEL = os.getenv("UNABBREV_OPENAI_MODEL", "gpt-4o")      # the fallback: a Sonnet-class task
+_fallback_state = {"claude_fails": 0, "used_openai": 0, "first_error": ""}
+
+
+def _reset_fallback() -> None:
+    _fallback_state.update(claude_fails=0, used_openai=0, first_error="")
+
+
+def _Asker():
+    """This module's asker: the shared Claude-first / OpenAI-fallback one, writing into this module's
+    _fallback_state so enrich_run() can report what happened (agents/ai_fallback.py)."""
+    from services.analytics.matching_core.agents.ai_fallback import ClaudeFirstAsker
+    return ClaudeFirstAsker(MODEL, OPENAI_MODEL, state=_fallback_state, timeout=90.0, retries=3)
 
 
 def cost_usd(tokens_in: int, tokens_out: int) -> float:
     """Claude Sonnet 4.6 list price: $3 / 1M input, $15 / 1M output."""
     return round(tokens_in * 3 / 1_000_000 + tokens_out * 15 / 1_000_000, 4)
+
+log = logging.getLogger(__name__)
 
 FILE_VERSION = "2026-10-22 attr_ai v4 (uses the query agent's unabbreviation step; router + checks only)"
 
@@ -137,9 +147,10 @@ LEARNED_FILE = "abbreviations_learned.csv"
 
 
 def enabled() -> bool:
-    """The AI title reader can run: an Anthropic key is set.  WHETHER it runs is the user's choice per run
-    (the wizard's "AI title reader" option, analytics_runs.use_ai_reader), not a setting in .env."""
-    return bool(os.getenv("ANTHROPIC_API_KEY"))
+    """The AI title reader can run: an Anthropic OR OpenAI key is set (2026-12-03: OpenAI is the fallback).
+    WHETHER it runs is the user's choice per run (the wizard's "AI title reader" option,
+    analytics_runs.use_ai_reader), not a setting in .env."""
+    return bool(os.getenv("ANTHROPIC_API_KEY") or os.getenv("OPENAI_API_KEY"))
 
 
 # --------------------------------------------------------------------------- #
@@ -406,10 +417,14 @@ def enrich_run(run_id: Any, force: bool = False, dry_run: bool = False) -> dict:
     """Run the title reader for a run and record what happened (ran / off / failed + the error) for the UI.
     Errors are recorded and raised again, so the caller's log shows them too."""
     if not enabled():
-        _set_status(run_id, "off", "no ANTHROPIC_API_KEY in .env")
+        _set_status(run_id, "off", "no ANTHROPIC_API_KEY or OPENAI_API_KEY in .env")
         return {"run_id": run_id, "enabled": False}
+    _reset_fallback()
     try:
         summary = _enrich_run(run_id, force=force, dry_run=dry_run)
+        if _fallback_state["used_openai"]:
+            summary["openai_fallback_calls"] = _fallback_state["used_openai"]
+            summary["claude_error"] = _fallback_state["first_error"][:200]
     except Exception as exc:
         _set_status(run_id, "failed", f"{type(exc).__name__}: {exc}")
         raise
@@ -718,16 +733,15 @@ def suggest_color_names(run_id: Any) -> dict:
             else:
                 to_ask.append((name, title))
         if to_ask:
-            client = _client()
+            asker = _Asker()
             for i in range(0, len(to_ask), COLOR_BATCH):
                 batch = to_ask[i:i + COLOR_BATCH]
                 lines = [f'id {n} | color name: {name} | product: {title[:120]}' for n, (name, title) in enumerate(batch)]
-                response = client.messages.create(model=MODEL, max_tokens=3000, system=COLOR_SYSTEM,
-                                                  messages=[{"role": "user", "content": "\n".join(lines)}])
+                text, t_in, t_out = asker.ask(COLOR_SYSTEM, "\n".join(lines), 3000)
                 summary["calls"] += 1
-                summary["tokens_in"] += response.usage.input_tokens
-                summary["tokens_out"] += response.usage.output_tokens
-                parsed = _parse_json(response.content[0].text if response.content else "")
+                summary["tokens_in"] += t_in
+                summary["tokens_out"] += t_out
+                parsed = _parse_json(text)
                 by_id = {str(it.get("id")): it for it in parsed.get("items") or [] if isinstance(it, dict)}
                 for n, (name, _) in enumerate(batch):
                     ans = by_id.get(str(n)) or {"family": "unknown", "sure": False}
@@ -915,16 +929,15 @@ def audit_run(run_id: Any, sample: int = 50, out: str | None = None, seed: int =
                 it["key"] = key
                 to_ask.append(it)
         if to_ask:
-            client = _client()
+            asker = _Asker()
             for i in range(0, len(to_ask), AUDIT_BATCH):
                 batch = to_ask[i:i + AUDIT_BATCH]
                 lines = [f"id {n}\ntext: {it['text']}\nextracted: {it['extracted']}" for n, it in enumerate(batch)]
-                response = client.messages.create(model=MODEL, max_tokens=4000, system=AUDIT_SYSTEM,
-                                                  messages=[{"role": "user", "content": "\n\n".join(lines)}])
+                text, t_in, t_out = asker.ask(AUDIT_SYSTEM, "\n\n".join(lines), 4000)
                 totals["calls"] += 1
-                totals["tokens_in"] += response.usage.input_tokens
-                totals["tokens_out"] += response.usage.output_tokens
-                parsed = _parse_json(response.content[0].text if response.content else "")
+                totals["tokens_in"] += t_in
+                totals["tokens_out"] += t_out
+                parsed = _parse_json(text)
                 by_id = {str(x.get("id")): x for x in parsed.get("items") or [] if isinstance(x, dict)}
                 for n, it in enumerate(batch):
                     it["answer"] = by_id.get(str(n)) or {"wrong": [], "missing": []}

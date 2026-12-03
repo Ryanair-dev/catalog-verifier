@@ -291,6 +291,8 @@ def normalize_amazon_item(raw: dict) -> dict:
     best_rank, best_rank_category, all_ranks = _extract_sales_rank(raw)
     parent_asin, variation_theme = _variation_info(raw)
 
+    from services.analytics.vision_check import listing_image_urls
+
     return {
         "asin": asin,
         "title": summary.get("itemName") or _attr_str("item_name"),
@@ -306,6 +308,9 @@ def normalize_amazon_item(raw: dict) -> dict:
         "ean": eans[0] if eans else "",
         "gtin": gtin_val,
         "parent_asin": parent_asin,           # Amazon's variation family ('' = none / not fetched)
+        # Up to 3 listing photo links, MAIN first (2026-12-02): row thumbnails + the AI image check.
+        # Empty for records fetched before this change — a new search fills them.
+        "images": listing_image_urls(raw),
         "variation_theme": variation_theme,   # e.g. "SIZE/COLOR"
         "description": description,
         "bullet_points": bullets,
@@ -2012,6 +2017,8 @@ def _note_step_crash(run_id: int, step: str, exc: BaseException) -> None:
     """An AI step stopped on an error that is NOT a provider problem (a bug, bad data ...): the run page says so
     too, with the error on hover, instead of staying silent.  A provider problem is already noted by _ai_step."""
     text = f"{type(exc).__module__}.{type(exc).__name__}: {exc}"
+    if exc.__cause__ is not None:        # "cleanup failed for N batches" wraps the provider's own error:
+        text += f" (cause: {type(exc.__cause__).__name__}: {exc.__cause__})"     # classify by the cause too
     if _ai_error_kind(text):
         return
     try:
@@ -2083,21 +2090,36 @@ def _run_pipeline(
         # Claude steps the user ticked: check once that Claude answers at all.  If it cannot (no credits, usage
         # limit, bad key, not reachable) the run page says so at once and those steps are skipped for this run.
         # (the LLM query fallback and approval verifier are run-page actions now, not part of the search)
-        claude_steps = [name for on, name in ((use_ai_reader, "AI title reader"),
-                                              (clean_amazon_titles, "Amazon title cleanup")) if on]
+        claude_steps = [(name, role) for on, name, role in (
+            (use_ai_reader, "AI title reader", "reader"),
+            (clean_amazon_titles, "Amazon title cleanup", "cleanup")) if on]
         if claude_steps:
             _update_progress(run_id, status="Searching", phase="Checking the AI provider (Claude)…")
             problem = _ping_anthropic()
             if problem:
                 kind, provider = _ai_error_kind(problem) or ("not reachable", "Anthropic (Claude)")
                 passing = kind in ("rate limit reached", "provider unavailable")   # may work again in a minute
-                for step in claude_steps:
+                # the title cleanup can run on OpenAI alone (2026-12-03), so a dead Claude does not skip it
+                openai_ready = bool(os.getenv("OPENAI_API_KEY"))
+                for step, role in claude_steps:
+                    if role == "cleanup" and not passing and openai_ready:
+                        continue                      # the cleaner reports "fell back to OpenAI" itself
+                    if role == "reader" and not passing and openai_ready:
+                        _add_ai_notice(run_id, step, "fell back to OpenAI", "Anthropic (Claude)", 1,
+                                       detail=f"Claude did not answer ({problem[:200]}); the title reader "
+                                              "runs on OpenAI for this run.")
+                        continue
                     _add_ai_notice(run_id, step, kind, provider, 1, detail=problem[:300], skipped=not passing)
                 log.warning("Run %s: Claude check failed (%s): %s", run_id, kind, problem[:300])
                 if not passing:
-                    use_ai_reader = use_query_agent = use_llm_verifier = False
-                    clean_amazon_titles = False
-                    _update_progress(run_id, phase=f"Claude: {kind} — continuing without the Claude steps")
+                    use_query_agent = use_llm_verifier = False
+                    if not openai_ready:
+                        use_ai_reader = False
+                    if openai_ready and (clean_amazon_titles or use_ai_reader):
+                        _update_progress(run_id, phase=f"Claude: {kind} — the title steps will use OpenAI")
+                    else:
+                        clean_amazon_titles = False
+                        _update_progress(run_id, phase=f"Claude: {kind} — continuing without the Claude steps")
 
         if ai_clean_titles and not brand_extractor_enabled():
             _add_ai_notice(
@@ -2149,12 +2171,22 @@ def _run_pipeline(
                         phase=f"Cleaning Amazon titles ({done}/{total_titles})",
                     )
 
+                fallback_notes: list = []
                 with _ai_step(run_id, "Amazon title cleanup"):
                     cleaned = clean_titles(
                         titles,
                         progress_cb=_clean_progress,
                         run_id=run_id,
+                        fallback_notes=fallback_notes,
                     )
+                if fallback_notes:
+                    fn = fallback_notes[0]
+                    _add_ai_notice(run_id, "Amazon title cleanup", "fell back to OpenAI",
+                                   "Anthropic (Claude)", count=int(fn.get("batches") or 1),
+                                   detail=f"Claude did not answer ({fn.get('error') or 'no detail'}); "
+                                          f"{fn.get('titles') or '?'} titles were cleaned with OpenAI instead. "
+                                          "Results are unaffected - check why Claude is unreachable "
+                                          "(.env key / provider status).")
                 for items in candidates_by_row.values():
                     for item, _ in items:
                         title = (item.get("title") or "").strip()

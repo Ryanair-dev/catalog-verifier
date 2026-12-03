@@ -328,6 +328,22 @@ def init_db() -> None:
                            ("post_ai_message", "TEXT")):
             if not _column_exists(conn, "analytics_runs", _col):
                 conn.execute(f"ALTER TABLE analytics_runs ADD COLUMN {_col} {_ddl}")
+        # additive migration — AI image check of approvals (services/analytics/vision_check.py, 2026-12-02):
+        # per-run progress, per-candidate answer, and a per-listing cache so a photo is never paid for twice
+        for _col, _ddl in (("image_check_status", "TEXT"), ("image_check_done", "INTEGER DEFAULT 0"),
+                           ("image_check_total", "INTEGER DEFAULT 0")):
+            if not _column_exists(conn, "analytics_runs", _col):
+                conn.execute(f"ALTER TABLE analytics_runs ADD COLUMN {_col} {_ddl}")
+        for _col in ("image_verdict", "image_reason"):
+            if not _column_exists(conn, "analytics_candidates", _col):
+                conn.execute(f"ALTER TABLE analytics_candidates ADD COLUMN {_col} TEXT")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS vision_cache ("
+            " asin TEXT NOT NULL, prompt_hash TEXT NOT NULL,"
+            " verdict TEXT, reason TEXT, model TEXT,"
+            " created_at TEXT DEFAULT CURRENT_TIMESTAMP,"
+            " PRIMARY KEY (asin, prompt_hash))"
+        )
 
         # additive migration — brand column/text saved at wizard time for rescore pre-population
         if not _column_exists(conn, "analytics_runs", "brand_col"):

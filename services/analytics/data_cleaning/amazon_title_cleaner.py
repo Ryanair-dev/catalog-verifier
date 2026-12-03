@@ -1,4 +1,9 @@
-"""AI cleanup for Amazon candidate titles used during matching."""
+"""AI cleanup for Amazon candidate titles used during matching.
+
+Claude first; a batch Claude cannot answer is cleaned by OpenAI instead (2026-12-03: a host where Claude was
+unreachable retried every batch and the whole step died - now the step finishes and the run page says who did
+the work).  After 3 failed Claude batches the rest go straight to OpenAI.  With no ANTHROPIC_API_KEY at all,
+the step runs on OpenAI alone.  The caller learns about a fallback through the optional fallback_notes list."""
 from __future__ import annotations
 
 import json
@@ -16,6 +21,10 @@ MAX_WORKERS = 3
 MODEL = "claude-haiku-4-5-20251001"
 PRICE_INPUT_PER_MILLION = 0.80
 PRICE_OUTPUT_PER_MILLION = 4.00
+OPENAI_MODEL = "gpt-4o-mini"
+OPENAI_PRICE_INPUT_PER_MILLION = 0.15
+OPENAI_PRICE_OUTPUT_PER_MILLION = 0.60
+CLAUDE_FAILURES_BEFORE_SWITCH = 3    # after this many failed Claude batches, the rest go straight to OpenAI
 
 
 def _batches(items: list[str], size: int):
@@ -38,6 +47,7 @@ def _clean_batch_with_usage(
         max_tokens=4096,
         system=AMAZON_TITLE_CLEANER_PROMPT,
         messages=[{"role": "user", "content": numbered}],
+        timeout=120.0,                      # a hanging call must fail, not freeze the step (02.12)
     )
     usage = getattr(response, "usage", None)
     if usage is None and require_usage:
@@ -48,6 +58,11 @@ def _clean_batch_with_usage(
         _record_batch_usage(run_id, titles, tokens_in, tokens_out)
 
     raw = response.content[0].text if response.content else ""
+    return _parse_cleaned(raw, len(titles)), tokens_in, tokens_out
+
+
+def _parse_cleaned(raw: str, expected: int) -> list[str]:
+    """The model's reply -> the cleaned titles, same checks for both providers."""
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError:
@@ -59,23 +74,57 @@ def _clean_batch_with_usage(
         parsed.get("results") or parsed.get("items") or []
         if isinstance(parsed, dict) else []
     )
-    if len(items) != len(titles) or any(not isinstance(item, dict) for item in items):
+    if len(items) != expected or any(not isinstance(item, dict) for item in items):
         raise ValueError(
-            f"Amazon title cleaner returned {len(items)} rows; expected {len(titles)}"
+            f"Amazon title cleaner returned {len(items)} rows; expected {expected}"
         )
     cleaned = [str(item.get("cleaned_title") or "").strip() for item in items]
     if any(not title for title in cleaned):
         raise ValueError("Amazon title cleaner omitted cleaned_title")
-    return cleaned, tokens_in, tokens_out
+    return cleaned
 
 
-def _record_batch_usage(run_id: int, titles: list[str], tokens_in: int, tokens_out: int) -> None:
+def _openai_client():
+    key = os.getenv("OPENAI_API_KEY")
+    if not key:
+        return None
+    try:
+        from openai import OpenAI
+    except ImportError:
+        return None
+    return OpenAI(api_key=key)
+
+
+def _clean_batch_openai(client, titles: list[str], run_id: int | None = None) -> list[str]:
+    """The same job on OpenAI (the fallback), with the same prompt, parsing and usage record."""
+    numbered = "\n".join(
+        f"{i + 1}. {json.dumps({'title': title}, ensure_ascii=False)}"
+        for i, title in enumerate(titles)
+    )
+    response = client.chat.completions.create(
+        model=OPENAI_MODEL,
+        temperature=0,
+        max_tokens=4096,
+        messages=[{"role": "system", "content": AMAZON_TITLE_CLEANER_PROMPT},
+                  {"role": "user", "content": numbered}],
+        timeout=120.0,
+    )
+    usage = getattr(response, "usage", None)
+    if run_id is not None and usage is not None:
+        _record_batch_usage(run_id, titles,
+                            int(getattr(usage, "prompt_tokens", 0) or 0),
+                            int(getattr(usage, "completion_tokens", 0) or 0),
+                            OPENAI_PRICE_INPUT_PER_MILLION, OPENAI_PRICE_OUTPUT_PER_MILLION)
+    raw = response.choices[0].message.content or "" if response.choices else ""
+    return _parse_cleaned(raw, len(titles))
+
+
+def _record_batch_usage(run_id: int, titles: list[str], tokens_in: int, tokens_out: int,
+                        price_in: float = PRICE_INPUT_PER_MILLION,
+                        price_out: float = PRICE_OUTPUT_PER_MILLION) -> None:
     from services import database
 
-    cost = (
-        tokens_in * PRICE_INPUT_PER_MILLION
-        + tokens_out * PRICE_OUTPUT_PER_MILLION
-    ) / 1_000_000
+    cost = (tokens_in * price_in + tokens_out * price_out) / 1_000_000
     with database._LOCK, database._connect() as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS amazon_title_clean_usage (
@@ -136,33 +185,82 @@ def _clean_batch(client, titles: list[str]) -> list[str]:
     return _clean_batch_with_usage(client, titles, require_usage=False)[0]
 
 
-def clean_amazon_titles(titles: list[str], progress_cb=None, run_id: int | None = None) -> dict[str, str]:
-    """Return original-title -> cleaned-title, preserving originals on failed batches."""
+def clean_amazon_titles(titles: list[str], progress_cb=None, run_id: int | None = None,
+                        fallback_notes: list | None = None) -> dict[str, str]:
+    """Return original-title -> cleaned-title.  Claude first; a batch Claude cannot answer goes to OpenAI.
+    When any batch used OpenAI, one dict is appended to fallback_notes (when given):
+    {"batches": N, "titles": M, "error": "<Claude's first error>"} - so the run page can say who did the work."""
+    import threading
+
     titles = list(dict.fromkeys(title.strip() for title in titles if title.strip()))
     if not titles:
         return {}
-    api_key = os.getenv("ANTHROPIC_API_KEY")
-    if not api_key:
-        raise RuntimeError("ANTHROPIC_API_KEY is not configured")
-    try:
-        import anthropic
-    except ImportError as exc:
-        raise RuntimeError("The anthropic package is not installed") from exc
 
-    client = anthropic.Anthropic(api_key=api_key)
+    claude = None
+    if os.getenv("ANTHROPIC_API_KEY"):
+        try:
+            import anthropic
+            claude = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+        except ImportError:
+            claude = None
+    openai_box: dict = {"client": None, "made": False}
+    openai_lock = threading.Lock()
+
+    def _openai():
+        with openai_lock:
+            if not openai_box["made"]:
+                openai_box["made"] = True
+                openai_box["client"] = _openai_client()
+            return openai_box["client"]
+
+    if claude is None:
+        if _openai() is None:
+            raise RuntimeError("Neither ANTHROPIC_API_KEY nor OPENAI_API_KEY is configured (or the packages "
+                               "are not installed)")
+        log.warning("Amazon-title cleanup: no Claude client; running on OpenAI (%s) alone", OPENAI_MODEL)
+
+    state = {"claude_failures": 0, "fallback_batches": 0, "fallback_titles": 0,
+             "first_error": "" if claude is not None else "no usable Claude client "
+                            "(ANTHROPIC_API_KEY missing/invalid or the anthropic package not installed)"}
+    state_lock = threading.Lock()
+
+    def _claude_alive() -> bool:
+        with state_lock:
+            return claude is not None and state["claude_failures"] < CLAUDE_FAILURES_BEFORE_SWITCH
+
+    def _clean_one(batch: list[str]) -> list[str]:
+        claude_error: Exception | None = None
+        if _claude_alive():
+            try:
+                return _clean_batch_with_usage(claude, batch, run_id)[0]
+            except Exception as exc:  # noqa: BLE001
+                claude_error = exc
+                with state_lock:
+                    state["claude_failures"] += 1
+                    state["first_error"] = state["first_error"] or f"{type(exc).__name__}: {exc}"
+                # INFO on purpose: the run page's log watcher turns WARNINGs into their own banner line,
+                # and the "fell back to OpenAI" notice already tells this story (03.12: duplicate banner)
+                log.info("Amazon-title cleanup: Claude failed a batch (%s); trying OpenAI", exc)
+        oa = _openai()
+        if oa is None:
+            raise claude_error if claude_error else RuntimeError("no AI client for this batch")
+        cleaned = _clean_batch_openai(oa, batch, run_id)
+        if claude is not None:                       # only a FALLBACK when Claude was supposed to do it
+            with state_lock:
+                state["fallback_batches"] += 1
+                state["fallback_titles"] += len(batch)
+        return cleaned
+
     batches = list(_batches(titles, BATCH_SIZE))
     result: dict[str, str] = {}
     failures: list[Exception] = []
     done = 0
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-        futures = {
-            pool.submit(_clean_batch_with_usage, client, batch, run_id): batch
-            for batch in batches
-        }
+        futures = {pool.submit(_clean_one, batch): batch for batch in batches}
         for future in as_completed(futures):
             batch = futures[future]
             try:
-                cleaned, tokens_in, tokens_out = future.result()
+                cleaned = future.result()
                 result.update(zip(batch, cleaned))
             except Exception as exc:
                 failures.append(exc)
@@ -170,6 +268,12 @@ def clean_amazon_titles(titles: list[str], progress_cb=None, run_id: int | None 
             done += len(batch)
             if progress_cb:
                 progress_cb(done, len(titles))
+    openai_batches = state["fallback_batches"] if claude is not None else len(batches) - len(failures)
+    if fallback_notes is not None and openai_batches > 0:
+        fallback_notes.append({"batches": openai_batches,
+                               "titles": state["fallback_titles"] if claude is not None
+                               else len(result),
+                               "error": state["first_error"][:200]})
     if failures:
         raise RuntimeError(
             f"Amazon-title cleanup failed for {len(failures)} batch(es): {failures[0]}"

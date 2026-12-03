@@ -958,6 +958,12 @@
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/></svg>
                   Stop AI check
                 </button>
+                <button id="analytics-run-image-check" class="btn btn-secondary text-xs hidden" title="AI image check: Claude looks at the listing photos of approved pairs (barcode matches skipped) and flags the ones whose photos look like another product. Nothing is approved or rejected by this.">
+                  🖼 AI image check
+                </button>
+                <button id="analytics-run-image-check-stop" class="btn btn-danger text-xs hidden" title="Stop the AI image check (answers found so far are kept)">
+                  Stop image check
+                </button>
                 <button id="analytics-run-post-ai-stop" class="btn btn-danger text-xs hidden" title="Stop the AI step after the current row (what it already did is kept)">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/></svg>
                   Stop AI
@@ -1000,10 +1006,15 @@
               <div class="rp-fill" id="analytics-run-ai-check-bar" style="width:0%;background:#d97706;"></div>
             </div>
           </div>
-          <div id="analytics-run-ai-check-result" class="hidden" style="margin:0;padding:8px 14px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;font-size:0.82rem;color:#92400e;"></div>
+          <!-- AI tool outcomes as one row of small pills, not stacked banners (03.12) -->
+          <div id="analytics-run-ai-pills" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <div id="analytics-run-image-check-result" class="hidden" style="margin:0;padding:3px 10px;border-radius:999px;font-size:0.76rem;display:inline-block;background:#f0fdf4;border:1px solid #bbf7d0;color:#166534;"></div>
+            <div id="analytics-run-ai-check-result" class="hidden" style="margin:0;padding:3px 10px;border-radius:999px;font-size:0.76rem;display:inline-block;background:#fffbeb;border:1px solid #fde68a;color:#92400e;"></div>
+            <div id="analytics-run-post-ai-result" class="hidden" style="margin:0;padding:3px 10px;border-radius:999px;font-size:0.76rem;display:inline-block;background:#f5f3ff;border:1px solid #ddd6fe;color:#5b21b6;"></div>
+          </div>
           <!-- Sub-brands learned from Amazon (same MPN with PDI and Hygea -> Hygea is a PDI brand) -->
           <div id="analytics-run-brands-card" class="hidden" style="margin:0;padding:8px 14px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;font-size:0.82rem;color:#166534;"></div>
-          <div id="analytics-run-post-ai-result" class="hidden" style="margin:0;padding:8px 14px;background:#f5f3ff;border:1px solid #ddd6fe;border-radius:8px;font-size:0.82rem;color:#5b21b6;"></div>
+
 
           <!-- Candidates table -->
           <div class="card">
@@ -1031,6 +1042,7 @@
                   <div class="search-wrap" style="max-width: 260px; flex: 1;">
                     <svg class="si" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
                     <input id="analytics-run-search" type="text" class="input text-sm w-full" placeholder="Search title, keyword, brand, ASIN, UPC…" />
+                    <button id="analytics-run-image-filter" class="btn btn-secondary text-xs" style="white-space:nowrap;" title="Show only the pairs the AI image check has answered (✓ img / ⚑ Images differ / image?). Click again to show everything.">🖼 checked only</button>
                   </div>
                   <div class="flex items-center gap-2" style="flex-shrink:0; border-left:1px solid #e2e8f0; padding-left:10px;">
                     <span class="text-xs" style="color:#64748b; white-space:nowrap;">BSR</span>
@@ -3325,7 +3337,7 @@
   <!-- Each script exactly once: a second app.js / create_po.js tag runs the whole app twice
        (two click handlers per button, e.g. two runs created per "Start run"). -->
   <script src="https://unpkg.com/@lottiefiles/lottie-player@2.0.8/dist/lottie-player.js"></script>
-  <script src="/static/app.js?v=83"></script>
+  <script src="/static/app.js?v=88"></script>
   <script src="/static/families.js?v=10"></script>
   <script src="/static/create_po.js?v=28"></script>
 </body>

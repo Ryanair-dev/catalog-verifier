@@ -4588,7 +4588,8 @@
       // A post-run AI step (Find missing with AI / AI audit approvals) changes candidates while the run stays
       // Complete: refresh the verdict tabs whenever its progress moves, so results show up live.
       const postAiKey = `${j.run?.post_ai_status || ""}|${j.run?.post_ai_done || 0}|` +
-        `${j.run?.ai_check_status || ""}|${j.run?.ai_decisions_applied || 0}`;
+        `${j.run?.ai_check_status || ""}|${j.run?.ai_decisions_applied || 0}|` +
+        `${j.run?.image_check_status || ""}|${j.run?.image_check_done || 0}`;
       if (state.analyticsRun._lastPostAiKey && state.analyticsRun._lastPostAiKey !== postAiKey) {
         state.analyticsRun.tabPageData = {};
       }
@@ -4605,7 +4606,8 @@
       // Poll while the catalog search or scorer pipeline is active (or a post-run AI step runs).
       _clearAnalyticsRunPoll();
       if (_runIsActive(j.run || {}) || (j.run || {}).post_ai_status === "running"
-          || (j.run || {}).ai_check_status === "Running") {
+          || (j.run || {}).ai_check_status === "Running"
+          || (j.run || {}).image_check_status === "Running") {
         state.analyticsRun.poll = setTimeout(fetchAnalyticsRunDetail, 2000);
       }
     } catch (e) {
@@ -4998,12 +5000,27 @@
         "provider unavailable": "The provider was down or not answering; try again later.",
       };
       help["not reachable"] = "Claude did not answer at all (network, or a model/account problem). Hover for the exact error.";
+      help["fell back to OpenAI"] = "Claude was down or not answering, so these titles were cleaned with OpenAI instead. Results are unaffected; check why Claude is unreachable (.env key / provider status).";
       help["stopped on a program error"] = "Not a provider problem: the step itself failed. Hover for the error and send it to the developer.";
-      aiBanner.innerHTML = aiNotices.map(n =>
-        `<div style="margin:2px 0;" title="${escapeHtml(n.detail || "")}">⚠ <b>${escapeHtml(n.step || "AI step")}</b>: ${escapeHtml(n.provider || "AI provider")} — ` +
-        `<b>${escapeHtml(n.kind || "failed")}</b>${n.count > 1 ? ` (${Number(n.count)}×)` : ""}. ` +
-        `${n.skipped ? "Skipped for this run." : "The run continued without it."} ` +
-        `<span style="color:#7f1d1d;">${escapeHtml(help[n.kind] || "")}</span></div>`
+      // One line per problem, not per step: the same kind from the same provider lists its steps together
+      // (03.12: three near-identical lines when Claude was down read as noise)
+      const groups = {};
+      aiNotices.forEach(n => {
+        const key = `${n.provider || "AI provider"}|${n.kind || "failed"}`;
+        const g = groups[key] || (groups[key] = { provider: n.provider || "AI provider",
+          kind: n.kind || "failed", steps: [], count: 0, skipped: false, detail: "" });
+        const step = n.step || "AI step";
+        if (!g.steps.includes(step)) g.steps.push(step);
+        g.count += Number(n.count) || 1;
+        g.skipped = g.skipped || !!n.skipped;
+        g.detail = g.detail || n.detail || "";
+      });
+      aiBanner.innerHTML = Object.values(groups).map(g =>
+        `<div style="margin:2px 0;" title="${escapeHtml(g.detail)}">⚠ <b>${escapeHtml(g.steps.join(", "))}</b>: ${escapeHtml(g.provider)} — ` +
+        `<b>${escapeHtml(g.kind)}</b>${g.count > 1 ? ` (${Number(g.count)}×)` : ""}. ` +
+        `${g.kind === "fell back to OpenAI" ? (g.steps.length > 1 ? "The steps finished." : "The step finished.")
+          : g.skipped ? "Skipped for this run." : "The run continued without it."} ` +
+        `<span style="color:#7f1d1d;">${escapeHtml(help[g.kind] || "")}</span></div>`
       ).join("");
       aiBanner.style.display = "block";
     } else if (aiBanner) {
@@ -5134,6 +5151,7 @@
     $("#analytics-run-ai-verify")?.classList.toggle("hidden", !complete || running || checking);
     $("#analytics-run-post-ai-stop")?.classList.toggle("hidden", !running);
     _renderAiCheck(run, j, complete, running);
+    _renderImageCheck(run, complete, running || checking);
 
     // progress card
     const card = $("#analytics-run-post-ai-card");
@@ -5277,6 +5295,71 @@
       res.textContent = text;
     }
   }
+
+  // ---- AI image check of approvals (services/analytics/vision_check.py, 2026-12-02) ----------------
+  function _renderImageCheck(run, complete, otherAiBusy) {
+    const st = run.image_check_status || "";
+    const on = st === "Running";
+    $("#analytics-run-image-check")?.classList.toggle("hidden", !complete || on || otherAiBusy);
+    $("#analytics-run-image-check-stop")?.classList.toggle("hidden", !on);
+    const res = $("#analytics-run-image-check-result");
+    if (res) {
+      let text = "";
+      if (on) {
+        const d = run.image_check_done || 0, t = run.image_check_total || 0;
+        text = `AI image check… ${d.toLocaleString()} / ${t.toLocaleString()}`;
+      } else if (st) {
+        text = `AI image check — ${st}`;
+      }
+      res.classList.toggle("hidden", !text);
+      res.textContent = text;
+      res.style.background = st.startsWith("Error") ? "#fef2f2" : "#f0fdf4";
+      res.style.borderColor = st.startsWith("Error") ? "#fecaca" : "#bbf7d0";
+      res.style.color = st.startsWith("Error") ? "#991b1b" : "#166534";
+    }
+  }
+
+  $("#analytics-run-image-check")?.addEventListener("click", async () => {
+    const id = state.analyticsRun.id; if (!id) return;
+    $("#analytics-run-image-check")?.classList.add("hidden");   // hide right away: no double starts
+    let est = null;
+    try { est = await api(`/api/analytics/runs/${id}/vision_check/estimate`); } catch (e) {
+      showToast("Could not estimate: " + (e.message || e), "error"); return;
+    }
+    const n = est.candidate_count || 0;
+    if (!n) { showToast("Nothing to check: no approved pairs without a barcode match.", "info"); return; }
+    const cost = Number(est.cost_usd_est || 0);
+    const ok = await showConfirm({
+      title: "AI image check of approvals?",
+      message: `Claude looks at the listing photos of ${n.toLocaleString()} approved pair${n === 1 ? "" : "s"} ` +
+        `(barcode-confirmed ones are skipped; estimated ${cost < 0.01 ? "<$0.01" : "~$" + cost.toFixed(2)}). ` +
+        "Pairs whose photos look like another product get a red flag — nothing is approved or rejected by this.",
+      confirmText: "Start", cancelText: "Cancel",
+    });
+    if (!ok) return;
+    try {
+      await api(`/api/analytics/runs/${id}/vision_check`, { method: "POST", body: {} });
+      _clearAnalyticsRunPoll();
+      state.analyticsRun.poll = setTimeout(fetchAnalyticsRunDetail, 600);
+    } catch (e) { showToast("Could not start: " + (e.message || e), "error"); }
+  });
+
+  $("#analytics-run-image-filter")?.addEventListener("click", async () => {
+    const on = !(state.analyticsRun.imageFilter);
+    state.analyticsRun.imageFilter = on;
+    const b = $("#analytics-run-image-filter");
+    if (b) { b.style.background = on ? "#dcfce7" : ""; b.style.borderColor = on ? "#86efac" : ""; }
+    state.analyticsRun.tabPageData = {};        // every tab refetches with / without the filter
+    state.analyticsRun.page = 1;
+    await _fetchVerdictPage(state.analyticsRun.tab || "All", 1);
+  });
+
+  $("#analytics-run-image-check-stop")?.addEventListener("click", async () => {
+    const id = state.analyticsRun.id; if (!id) return;
+    try { await api(`/api/analytics/runs/${id}/vision_check/stop`, { method: "POST" }); } catch (_) {}
+    _clearAnalyticsRunPoll();
+    state.analyticsRun.poll = setTimeout(fetchAnalyticsRunDetail, 800);
+  });
 
   $("#analytics-run-ai-check")?.addEventListener("click", async () => {
     const id = state.analyticsRun.id; if (!id) return;
@@ -5500,6 +5583,7 @@
       let url = `/api/analytics/runs/${id}?limit=${pageSize}&offset=${offset}`;
       if (verdict) url += `&verdict=${encodeURIComponent(verdict)}`;
       if (searchQ) url += `&search=${encodeURIComponent(searchQ)}`;
+      if (state.analyticsRun.imageFilter) url += `&image_verdict=checked`;
       const j = await api(url);
       if (!state.analyticsRun.tabPageData) state.analyticsRun.tabPageData = {};
       state.analyticsRun.tabPageData[tab] = {
@@ -5695,6 +5779,22 @@
                       : v === "review"   ? "badge-review"
                       :                    "badge-not";
       const amz = (c.data && c.data.amazon) || {};
+      // Step 0 (2026-12-02): a small listing photo in the row, so the person sees the product without
+      // opening the listing. Old runs have no saved photo links -> no image, nothing shown.
+      const amzImg = Array.isArray(amz.images) && amz.images[0] ? amz.images[0] : "";
+      const amzThumb = amzImg
+        ? `<img src="${escapeHtml(amzImg)}" loading="lazy" alt="" referrerpolicy="no-referrer" onerror="this.remove()" style="float:left;width:44px;height:44px;object-fit:contain;margin:0 8px 4px 0;border-radius:6px;background:#fff;border:1px solid #e2e8f0;">`
+        : "";
+      // The AI image check's answer (image_verdict / image_reason): "different" = check this one first
+      const imageBadge = c.image_verdict === "same"
+        ? `<span class="has-tooltip" data-tooltip="${escapeHtml("AI image check: " + (c.image_reason || "the photos show the same product"))}" style="display:inline-block;margin-left:4px;padding:1px 6px;font-size:0.68rem;font-weight:600;border-radius:4px;background:#f0fdf4;color:#166534;border:1px solid #bbf7d0;cursor:help;">✓ img</span>`
+        : c.image_verdict === "no_image" || c.image_verdict === "error"
+        ? `<span class="has-tooltip" data-tooltip="${escapeHtml("AI image check: " + (c.image_reason || c.image_verdict))}" style="display:inline-block;margin-left:4px;padding:1px 6px;font-size:0.68rem;font-weight:600;border-radius:4px;background:#f8fafc;color:#64748b;border:1px dashed #cbd5e1;cursor:help;">img —</span>`
+        : c.image_verdict === "different"
+        ? `<span class="has-tooltip" data-tooltip="${escapeHtml("AI image check: " + (c.image_reason || "the photos look like another product"))}" style="display:inline-block;margin-left:4px;padding:1px 6px;font-size:0.68rem;font-weight:700;border-radius:4px;background:#fef2f2;color:#991b1b;border:1px solid #fecaca;cursor:help;">⚑ Images differ</span>`
+        : c.image_verdict === "cant_tell"
+        ? `<span class="has-tooltip" data-tooltip="${escapeHtml("AI image check: " + (c.image_reason || "the photos cannot settle it"))}" style="display:inline-block;margin-left:4px;padding:1px 6px;font-size:0.68rem;font-weight:600;border-radius:4px;background:#f1f5f9;color:#475569;border:1px solid #e2e8f0;cursor:help;">image?</span>`
+        : "";
       const amzTitle = amz.title || "";
       const amzItemName = amz.matching_title || "";
       const amzBrand = amz.brand || amz.manufacturer || "";
@@ -5746,8 +5846,8 @@
             ${queryAgentDetails}
           </td>
           <td class="analytics-keyword-column analytics-keyword-spec-column${showKeywordColumns ? "" : " hidden"}" style="white-space:normal;overflow-wrap:anywhere;color:#0369a1;">${escapeHtml(keywordFields.keyword_specs || "")}</td>
-          <td class="font-mono text-xs"><a href="${escapeHtml(_amazonUrl(c.asin))}" target="_blank" rel="noopener noreferrer" title="Open on Amazon" style="color:#4f46e5;text-decoration:none;">${escapeHtml(c.asin || "")}</a>${conflictBadge}</td>
-          <td class="analytics-amazon-title-column">
+          <td class="font-mono text-xs"><a href="${escapeHtml(_amazonUrl(c.asin))}" target="_blank" rel="noopener noreferrer" title="Open on Amazon" style="color:#4f46e5;text-decoration:none;">${escapeHtml(c.asin || "")}</a>${conflictBadge}${imageBadge}</td>
+          <td class="analytics-amazon-title-column">${amzThumb}
             ${amzItemName
               ? `<div class="text-sm" style="color:#166534;font-weight:600;white-space:normal;overflow-wrap:anywhere;">${escapeHtml(amzItemName)}</div>
                  <details style="margin-top:5px;font-size:11px;color:#64748b;">
