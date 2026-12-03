@@ -41,11 +41,31 @@ _BUILD_LOCKS: dict[int, threading.Lock] = {}
 _BUILD_LOCKS_GUARD = threading.Lock()
 
 
+_RESULT_MEMO: dict[int, tuple[str, dict]] = {}   # run_id -> (fingerprint, build_families result)
+_RESULT_MEMO_MAX = 3
+
+
 def _load(run_id: int) -> tuple[dict, list[dict], list[dict]]:
+    """Fresh candidates every time (verdicts change), but the slow family build is reused while
+    the run's inputs are unchanged: Families list -> Export families on a 21k-candidate run
+    rebuilt for ~40 s twice, pushing the export past the tunnel's 100 s limit (2026-12-03)."""
     vendor_rows, candidates = load_run(run_id)
     if not vendor_rows:
         raise HTTPException(status_code=404, detail=f"Run {run_id} has no vendor rows")
-    return build_families(vendor_rows, candidates), candidates, vendor_rows
+    conn = _cache_conn()
+    try:
+        fp = _fingerprint(conn, run_id)
+    finally:
+        conn.close()
+    memo = _RESULT_MEMO.get(run_id)
+    if memo and memo[0] == fp:
+        return memo[1], candidates, vendor_rows
+    result = build_families(vendor_rows, candidates)
+    _RESULT_MEMO.pop(run_id, None)
+    _RESULT_MEMO[run_id] = (fp, result)
+    while len(_RESULT_MEMO) > _RESULT_MEMO_MAX:
+        _RESULT_MEMO.pop(next(iter(_RESULT_MEMO)))
+    return result, candidates, vendor_rows
 
 
 def _plain(value: Any) -> Any:
@@ -161,6 +181,8 @@ def _static(run_id: int, refresh: bool) -> tuple[dict, str]:
                     return json.loads(gzip.decompress(row[0])), row[1]
         finally:
             conn.close()
+        if refresh:
+            _RESULT_MEMO.pop(run_id, None)       # ?refresh=1 means a real rebuild
         static = _build_static(run_id)
         blob = gzip.compress(json.dumps(static, separators=(",", ":")).encode("utf-8"))
         with database._LOCK:

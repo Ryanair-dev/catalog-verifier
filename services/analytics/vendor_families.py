@@ -799,17 +799,19 @@ def write_workbook(result: dict, candidates: list[dict], path: str) -> str:
             "Amazon brand", "Listing variant", "Listing family", "Relation", "Why", "Verdict", "Confidence",
             "Review status"]
     ws2.append(cols)
-    for d in lines:
+    rel_col = cols.index("Relation") + 1
+    for r, d in enumerate(lines, start=2):   # own counter: ws2.max_row rescans the sheet (21k rows -> 6 min)
         ws2.append([d[c] for c in cols])
-        ws2.cell(row=ws2.max_row, column=cols.index("Relation") + 1).fill = PatternFill(
+        ws2.cell(row=r, column=rel_col).fill = PatternFill(
             "solid", fgColor=fills.get(d["Relation"], "FFFFFF"))
     widths2 = [8, 34, 6, 34, 26, 15, 13, 60, 14, 26, 9, 18, 50, 12, 10, 14]
 
+    wrap, nowrap = Alignment(vertical="top", wrap_text=True), Alignment(vertical="top", wrap_text=False)
     for sheet, w in ((ws, widths), (ws2, widths2)):
         for row in sheet.iter_rows():
-            for cell in row:
+            for cell in row:   # shared style objects: a new Alignment per cell was most of a big run's write time
                 cell.font = bold if cell.row == 1 else font
-                cell.alignment = Alignment(vertical="top", wrap_text=cell.row > 1 and cell.column in (2, 8, 13))
+                cell.alignment = wrap if (cell.row > 1 and cell.column in (2, 8, 13)) else nowrap
         for i, width in enumerate(w, 1):
             sheet.column_dimensions[get_column_letter(i)].width = width
         sheet.freeze_panes = "A2"

@@ -307,6 +307,13 @@ Vendor titles often put the SHIPPING CASE before the product's own size or count
 
 ## Changelog
 
+**2026-12-03** — "Export families" errored on big runs (ATS Multibrand Beauty, run 280): 6+ min -> ~45-60 s.
+- User: "the server got an error when using the buttons on the ats multibrand beauty thing from one of the users could you please check logs". The pre-08:30 server log was gone (the restart overwrote it; the tunnel log only records connection failures), so every run-page endpoint was replayed against run 280 (1,427 rows, 21,037 candidates): detail 13 s, brands 3 s, Export Excel 33 s, Families 59 s (cold), post-AI estimate 39 s, **Export families > 300 s** — always past the Cloudflare tunnel's 100 s cut-off.
+- Cause (profiled): `vendor_families.write_workbook` took 371 s, nearly all in `ws2.max_row` called after every appended Pairs row (openpyxl rescans the sheet -> quadratic); then a new `Alignment` object per cell (~340k cells) in the styling pass; plus `run_families_export` rebuilding the families (30-50 s) even right after the Families list built them.
+- Fix: own row counter instead of `max_row`; two shared `Alignment` objects; `routers/run_families._load` memoizes the last 3 `build_families` results per run keyed on the existing `_fingerprint` (the build ignores verdicts, candidates are still loaded fresh; `?refresh=1` drops the memo).
+- Verified: run 259 workbook identical before/after (values, fills, fonts, alignment); run 280 write 371 s -> 29 s, export 61 s first click / 44 s after. 64 tests pass. Needs a backend restart. Still open: a never-built huge run's first export is ~60 s, so a much bigger run could still hit 100 s — a background-job export would remove that limit.
+- Also seen: the only traceback in the fresh log is the old startup `FileNotFoundError` for `...\Offer Analytics Requests\SC data.xlsx` (pre-existing, unrelated).
+
 **2026-12-02** — Run page: the Eligibility & Storage progress bar froze until a reload / tab switch.
 - User: "the eligibility and storage when I click on the button ... the loading bar doesnt update until i either reload the page or leave that offer tab and come back".
 - Cause (`static/app.js fetchAnalyticsRunDetail`): `renderAnalyticsRunDetail` schedules a 2 s poll while `elig_check_status` is Running, but right after rendering `fetchAnalyticsRunDetail` calls `_clearAnalyticsRunPoll()` and only re-schedules for an active run, a post-run AI step or the AI check — the eligibility check wasn't in that list, so its poll was cancelled every time.
