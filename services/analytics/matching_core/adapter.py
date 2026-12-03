@@ -273,8 +273,13 @@ def _score_old(
         f"Brand: {scores.get('brand_score', 0)} of 70",
         f"Product type: {scores.get('product_type_similarity', 0)} of 20",
         f"Part number: {scores.get('mpn_score', 0)} of 10",
-        "UPC exact match: " + ("yes (automatic 100)" if scores.get("upc_match") else "no"),
     ]
+    # medical: barcodes are not an identifier there, so an unmatched UPC is not worth a line;
+    # a MATCHED one still shows, because it is what made the score 100
+    if scores.get("upc_match"):
+        factors.append("UPC exact match: yes (automatic 100)")
+    elif mode != "medical":
+        factors.append("UPC exact match: no")
     if hits:
         factors.append("Contradictions: " + ", ".join(h.removesuffix("_mismatch").replace("_", " ") for h in hits))
     summary = (f"Old scorer: {conf:.0f} of 100 (90+ Approved, 35+ Review). "
@@ -348,6 +353,15 @@ def score_pair(
     # run's LLM verifier on it stays approved (the verifier audits every approval; flagged -> Review); without
     # it, nobody checks it, so it goes to Review.
     upc_unconfirmed = "upc_unconfirmed" in result.reasons
+    # MEDICAL supplies: the reorder/part number is the identifier everyone uses; vendor files carry
+    # case/box barcodes, so a differing UPC is normal there — not mentioned, not sent to Review
+    # (Hollister 97641-100, 2026-12-03).  CPG keeps the check: there a differing barcode often
+    # really is another variant.
+    if mode == "medical" and upc_unconfirmed:
+        upc_unconfirmed = False
+        result = result.model_copy(update={
+            "reasons": [r for r in result.reasons if r != "upc_unconfirmed"],
+        })
     pack_info = _pack_info(source, normalized, extracted)
     # a MULTIPACK listing carries its own barcode, never the single unit's, so there a differing barcode is
     # expected and is no reason for a person to check (2026-11-30, BIOFREEZE: 2- and 3-packs held at 89)
@@ -399,7 +413,7 @@ def score_pair(
 
 # Shown at the end of every score's explanation ("Matcher build ..."), so an export always tells which code
 # scored it.  Bump it with every scoring change.
-MATCHER_BUILD = "2026-11-10a (matching brand and MPN is decisive)"
+MATCHER_BUILD = "2026-12-03a (medical: a differing UPC is normal, not sent to Review)"
 
 
 @lru_cache(maxsize=512)
@@ -505,7 +519,10 @@ def result_to_scores(
         names = (("upc", "UPC"), ("mpn", "part number"), ("brand", "brand"), ("title", "title"))
         used = [(label, signals[key]) for key, label in names if key in signals]
         set_aside = "upc_unconfirmed" in reasons           # UPC differs, left out (brand + part no + title)
-        missing = [label for key, label in names if key not in signals and not (set_aside and key == "upc")]
+        # a UPC both sides HAVE is never "missing": it was set aside (differs) — in medical mode
+        # silently, because there a differing barcode is normal (case vs unit codes, 2026-12-03)
+        missing = [label for key, label in names
+                   if key not in signals and not (key == "upc" and (set_aside or (offer.upc and candidate.upc)))]
         total = sum(value for _, value in used)
         summary = (
             "Weighted: " + " + ".join(f"{label} {value:.1f}" for label, value in used)
