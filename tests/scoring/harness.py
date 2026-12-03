@@ -55,6 +55,11 @@ def use_scoring_db(folder: Path) -> Path:
         return database.DB_PATH
     bf._TABLE_READY = False         # a test that ran earlier may have created the tables in ANOTHER database
     bf._db().close()                                    # creates the brand tables
+    try:                            # same reset for the keyword reader's cache tables (test_old_scorer uses them)
+        import services.analytics.brand_extractor as _be
+        _be._TABLES_READY = False
+    except ModuleNotFoundError:
+        pass
     brands = json.loads(BRANDS.read_text(encoding="utf-8")) if BRANDS.is_file() else []
     with database._connect() as conn:
         for b in brands:

@@ -48,7 +48,10 @@ _log = logging.getLogger(__name__)
 _logged_scorers: set[str] = set()
 _log_lock = threading.Lock()
 
-SCORING_METHODS = frozenset({"weighted", "cascade", "classifier"})
+SCORING_METHODS = frozenset({"weighted", "cascade", "classifier", "old"})
+# "old" is the scorer from before matching_core (services/analytics/old_matcher.py), run PURE:
+# no variant gate, no pack rules, no decisive brand+MPN, no UPC-unconfirmed check.
+OLD_MATCHER_BUILD = "old matcher.py (pre-matching_core, before Nov 2026)"
 _SCORERS = {
     "weighted": score_weighted,
     "cascade": score_cascade,
@@ -177,6 +180,15 @@ def score_export_pair(
             "effective_pack": None,
         }, "not_approved"
     offer, candidate = build_export_pair(source, amazon, sources=sources)
+    if method == "old":
+        return _score_old(
+            {"title": offer.raw_text or offer.title or "", "brand": offer.brand or "",
+             "upc": offer.upc or "", "itemid": offer.mpn or "", "mpn": offer.mpn or ""},
+            {"asin": candidate.asin, "title": candidate.title or "", "brand": candidate.brand or "",
+             "manufacturer": candidate.manufacturer or "", "upc": candidate.upc or "",
+             "mpn": candidate.mpn or "", "attributes": candidate.attributes or {}},
+            mode=mode,
+        )
     result = score_models(offer, candidate, method=method, mode=mode)
     scores = result_to_scores(result, method, offer, candidate)
     first = {k: (v[0] if isinstance(v, (list, tuple)) and v else v) for k, v in (candidate.attributes or {}).items()}
@@ -242,6 +254,43 @@ def _pack_info(source: dict[str, Any], amazon: dict[str, Any],
         return {"multiplier": None, "status": "not_sure", "why": "Could not work out the pack."}
 
 
+def _score_old(
+    source: dict[str, Any],
+    amazon: dict[str, Any],
+    extracted: dict[str, Any] | None = None,
+    mode: str = "cpg",
+) -> tuple[dict[str, Any], str]:
+    """Score with the OLD scorer, exactly as it was: old_matcher.py alone decides.
+
+    None of the new rules run here on purpose — the option exists so results can be
+    compared against the current scorers."""
+    from services.analytics import old_matcher
+    scores = old_matcher.score_amazon_item(source, amazon, extracted=extracted, mode=mode)
+    verdict = scores.pop("verdict")
+    conf = float(scores.get("confidence_score") or 0.0)
+    hits = [k for k, v in scores.items() if k.endswith("_mismatch") and v]
+    factors = [
+        f"Brand: {scores.get('brand_score', 0)} of 70",
+        f"Product type: {scores.get('product_type_similarity', 0)} of 20",
+        f"Part number: {scores.get('mpn_score', 0)} of 10",
+        "UPC exact match: " + ("yes (automatic 100)" if scores.get("upc_match") else "no"),
+    ]
+    if hits:
+        factors.append("Contradictions: " + ", ".join(h.removesuffix("_mismatch").replace("_", " ") for h in hits))
+    summary = (f"Old scorer: {conf:.0f} of 100 (90+ Approved, 35+ Review). "
+               "Scored by the matcher from before the rewrite; none of the new rules "
+               "(packs, variant check, decisive brand+MPN, UPC double-check) were applied. "
+               f"Matcher build {OLD_MATCHER_BUILD}.")
+    scores.update({
+        "scoring_method": "old",
+        "signals": {},
+        "reasons": hits,
+        "explanation": {"summary": summary, "factors": factors},
+        "matcher_build": OLD_MATCHER_BUILD,
+    })
+    return scores, verdict
+
+
 def score_pair(
     source: dict[str, Any],
     normalized: dict[str, Any],
@@ -252,6 +301,8 @@ def score_pair(
     sources: list[str] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Score a retrieved Amazon item without changing Catalog Verifier retrieval."""
+    if method == "old":
+        return _score_old(source, normalized, extracted=extracted, mode=mode)
     offer, candidate = build_pair(
         source, normalized, extracted=extracted, sources=sources,
     )

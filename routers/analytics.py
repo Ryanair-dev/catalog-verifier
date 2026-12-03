@@ -455,9 +455,12 @@ def get_run_detail(
     # dedup (e.g. same item with different UPCs) or a genuine ambiguous match.
     with database._connect() as conn:
         conn.row_factory = sqlite3.Row
+        # Only rows where the listing is Approved or in Review: the same ASIN correctly REJECTED under
+        # other rows (the other catheter sizes, the other pack counts) is the system working, not a conflict
+        # (03.12; the badge used to count every candidate row and cried wolf on clean approvals)
         all_asin_rows = conn.execute(
             f"SELECT DISTINCT asin, row_idx FROM analytics_candidates "
-            f"WHERE run_id=? {_run_rank_clause}",
+            f"WHERE run_id=? AND verdict IN ('verified', 'review') {_run_rank_clause}",
             (run_id,),
         ).fetchall()
     asin_to_rows: dict[str, list[int]] = {}
@@ -2093,7 +2096,7 @@ async def create_analytics_run(
     if scoring_method not in SCORING_METHODS:
         raise HTTPException(
             status_code=400,
-            detail="scoring_method must be one of: weighted, cascade, classifier",
+            detail="scoring_method must be one of: weighted, cascade, classifier, old",
         )
     if (use_query_agent or use_llm_verifier or use_ai_reader or clean_amazon_titles) and not os.getenv("ANTHROPIC_API_KEY"):
         raise HTTPException(
@@ -2255,7 +2258,7 @@ def analytics_quick_search(body: dict = Body(...)) -> dict[str, Any]:
       title:        Product title for keyword search
       brand:        Brand name applied to every candidate during scoring
       vetting_mode: "cpg" | "medical"  (default "cpg")
-      scoring_method: "weighted" | "cascade" | "classifier"  (default "weighted"; the same matcher as a run)
+      scoring_method: "weighted" | "cascade" | "classifier" | "old"  (default "weighted"; the same matcher as a run)
       max_rank:     int — BSR cap  (0 = disabled)
       min_rank:     int — BSR floor (0 = disabled)
     """
@@ -2269,7 +2272,7 @@ def analytics_quick_search(body: dict = Body(...)) -> dict[str, Any]:
     mode     = str(body.get("vetting_mode") or "cpg").lower()
     scoring_method = str(body.get("scoring_method") or "weighted").strip().lower()
     if scoring_method not in SCORING_METHODS:
-        raise HTTPException(status_code=400, detail="scoring_method must be one of: weighted, cascade, classifier")
+        raise HTTPException(status_code=400, detail="scoring_method must be one of: weighted, cascade, classifier, old")
     max_rank = int(body.get("max_rank") or 0)
     min_rank = int(body.get("min_rank") or 0)
 

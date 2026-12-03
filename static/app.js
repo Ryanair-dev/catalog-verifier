@@ -209,7 +209,7 @@
       },
       name: "",
       ai_mode: false,
-      scoringMethod: "weighted",
+      scoringMethod: "cascade",
     },
 
     // amazon-attach modal
@@ -289,7 +289,7 @@
       amazonFile: null,
       amazonSource: "keepa",
       aiMode: false,
-      scoringMethod: "weighted",
+      scoringMethod: "cascade",
     },
   };
 
@@ -2053,7 +2053,7 @@
       fdScan.append("ai_mode", cpg.aiMode ? "true" : "false");
       fdScan.append("match_from_keepa", cpg.matchFromKeepa ? "true" : "false");
       fdScan.append("match_methods", JSON.stringify(cpg.matchMethods || ["upc", "item_id", "title"]));
-      fdScan.append("scoring_method", cpg.scoringMethod || "weighted");
+      fdScan.append("scoring_method", cpg.scoringMethod || "cascade");
       const jScan = await api("/api/scans", { method: "POST", body: fdScan, form: true });
       const scanId = jScan.scan.id;
 
@@ -2208,7 +2208,7 @@
       },
       brandMode: "text",
       name: "", ai_mode: false,
-      scoringMethod: "weighted",
+      scoringMethod: "cascade",
       matchFromKeepa: false,
       matchMethods: ["upc", "item_id", "title"],
     };
@@ -2227,7 +2227,7 @@
     $("#map-brand-note").textContent = "Free text. Leave empty if your catalog mixes brands and Amazon's brand field is trustworthy.";
     wizEl.detailName.value = "";
     wizEl.detailAI.checked = false;
-    if (wizEl.scoringMethod) wizEl.scoringMethod.value = "weighted";
+    if (wizEl.scoringMethod) wizEl.scoringMethod.value = "cascade";
     _updateScoringMethodHelp("#scan-scoring-method", "#scan-scoring-method-help");
     // Reset match-from-Keepa toggle
     const matchToggle = $("#map-match-toggle");
@@ -2509,7 +2509,7 @@
     state.wizard.ai_mode = wizEl.detailAI.checked;
   });
   wizEl.scoringMethod?.addEventListener("change", () => {
-    state.wizard.scoringMethod = wizEl.scoringMethod.value || "weighted";
+    state.wizard.scoringMethod = wizEl.scoringMethod.value || "cascade";
   });
 
   // Wizard "Start/Apply" button — applies the mapping locally to the CPG
@@ -2531,7 +2531,7 @@
     };
     state.cpg.scanName       = (wizEl.detailName.value || "").trim() || w.file.name.replace(/\.[^.]+$/, "");
     state.cpg.aiMode         = !!wizEl.detailAI.checked;
-    state.cpg.scoringMethod  = w.scoringMethod || "weighted";
+    state.cpg.scoringMethod  = w.scoringMethod || "cascade";
     state.cpg.matchFromKeepa = !!w.matchFromKeepa;
     state.cpg.matchMethods   = w.matchMethods || ["upc", "item_id", "title"];
     state.cpg.catalogReady   = true;
@@ -4652,11 +4652,10 @@
     const help = $(helpId);
     if (select && help) {
       const descriptions = {
-        weighted: "Choose this for a balanced, easy-to-understand score. UPC, part number, brand, and title add points; clear conflicts lower the score.",
-        cascade: "Choose this when you want clear rules checked in order. Strong identifier and attribute matches win first; title similarity is a fallback.",
-        classifier: "Choose this when you want a trained model to weigh the signals together. It gives a match probability instead of a simple point total.",
+        cascade: "The new scorer. Clear rules checked in order; anything it is unsure about goes to Review, never to Not Approved.",
+        old: "The scorer from before the rewrite, run exactly as it was \u2014 none of the new rules. With AI keywords on it reads titles with the old pure OpenAI reader (GPT-4o-mini). Use it to compare old vs new results.",
       };
-      help.textContent = descriptions[select.value] || descriptions.weighted;
+      help.textContent = descriptions[select.value] || descriptions.cascade;
     }
   }
 
@@ -6540,7 +6539,7 @@
       b.classList.toggle("active", isCpg);
     });
     const scoringMethod = $("#awiz-scoring-method");
-    if (scoringMethod) scoringMethod.value = "weighted";
+    if (scoringMethod) scoringMethod.value = "cascade";
     _updateScoringMethodHelp("#awiz-scoring-method", "#awiz-scoring-method-help");
     const queryAgent = $("#awiz-query-agent");
     const llmVerifier = $("#awiz-llm-verifier");
@@ -7190,7 +7189,7 @@
     fd.append("min_rank", String(minRankWiz));
     fd.append("max_rank", String(maxRankWiz));
     fd.append("vetting_mode", state.awiz.vettingMode || "cpg");
-    fd.append("scoring_method", $("#awiz-scoring-method")?.value || "weighted");
+    fd.append("scoring_method", $("#awiz-scoring-method")?.value || "cascade");
     fd.append("use_query_agent", $("#awiz-query-agent")?.checked ? "true" : "false");
     fd.append("use_llm_verifier", $("#awiz-llm-verifier")?.checked ? "true" : "false");
     fd.append("use_ai_reader", $("#awiz-ai-reader")?.checked ? "true" : "false");
@@ -8671,7 +8670,7 @@
       const el = $(`#${id}`); if (el) el.value = "";
     });
     const scoringMethod = $("#qs-scoring-method");
-    if (scoringMethod) scoringMethod.value = "weighted";
+    if (scoringMethod) scoringMethod.value = "cascade";
     _updateScoringMethodHelp("#qs-scoring-method", "#qs-scoring-method-help");
     $$(".qs-mode-btn").forEach(b => b.classList.toggle("active", b.dataset.mode === "cpg"));
     _qs.results = [];

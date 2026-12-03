@@ -2174,9 +2174,8 @@
             <div style="flex: 1; min-width: 200px; max-width: 280px;">
               <label class="block text-xs font-semibold mb-1" style="color: #64748b;" for="qs-scoring-method">Scoring method</label>
               <select id="qs-scoring-method" class="input-field w-full">
-                <option value="weighted">Weighted</option>
-                <option value="cascade">Cascade</option>
-                <option value="classifier">Classifier</option>
+                <option value="cascade">Cascade (new)</option>
+                <option value="old">Old scorer</option>
               </select>
               <div id="qs-scoring-method-help" class="text-xs mt-1" style="color:#6b7480;line-height:1.4;"></div>
             </div>
@@ -2757,9 +2756,8 @@
           <div class="detail-field" style="margin-top:18px;max-width:420px;">
             <label class="detail-label" for="scan-scoring-method">Matcher</label>
             <select id="scan-scoring-method" class="wizard-input">
-              <option value="weighted">Weighted</option>
-              <option value="cascade">Cascade</option>
-              <option value="classifier">Classifier</option>
+              <option value="cascade">Cascade (new)</option>
+              <option value="old">Old scorer</option>
             </select>
             <div id="scan-scoring-method-help" class="text-xs mt-1" style="color:#6b7480;line-height:1.4;"></div>
           </div>
@@ -3294,9 +3292,8 @@
           <div class="flex items-start gap-3 mb-4" style="flex-wrap:wrap;">
             <label class="abbr-label" for="awiz-scoring-method" style="margin-bottom:0; white-space:nowrap;">Scoring method</label>
             <select id="awiz-scoring-method" class="abbr-input" style="width:190px;">
-              <option value="weighted">Weighted</option>
-              <option value="cascade">Cascade</option>
-              <option value="classifier">Classifier</option>
+              <option value="cascade">Cascade (new)</option>
+              <option value="old">Old scorer</option>
             </select>
             <div id="awiz-scoring-method-help" class="text-xs" style="color:#6b7480;line-height:1.4;flex:1;min-width:260px;"></div>
           </div>
@@ -3337,7 +3334,7 @@
   <!-- Each script exactly once: a second app.js / create_po.js tag runs the whole app twice
        (two click handlers per button, e.g. two runs created per "Start run"). -->
   <script src="https://unpkg.com/@lottiefiles/lottie-player@2.0.8/dist/lottie-player.js"></script>
-  <script src="/static/app.js?v=88"></script>
+  <script src="/static/app.js?v=90"></script>
   <script src="/static/families.js?v=10"></script>
   <script src="/static/create_po.js?v=28"></script>
 </body>

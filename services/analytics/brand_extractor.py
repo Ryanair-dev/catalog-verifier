@@ -115,8 +115,10 @@ def enabled() -> bool:
     return bool(os.getenv("ANTHROPIC_API_KEY") or os.getenv("OPENAI_API_KEY"))
 
 
-def _selected_provider() -> tuple[str, str, tuple[float, float]]:
-    if os.getenv("ANTHROPIC_API_KEY"):
+def _selected_provider(force: str | None = None) -> tuple[str, str, tuple[float, float]]:
+    # force="openai": the old pure OpenAI reader (GPT-4o-mini) — used by the "old" scorer so the
+    # whole old pipeline can be reproduced, whatever keys exist.
+    if force != "openai" and os.getenv("ANTHROPIC_API_KEY"):
         model = ANTHROPIC_MODEL
         return "anthropic", model, MODEL_PRICING[model]
     model = OPENAI_MODEL
@@ -303,7 +305,13 @@ def _call(
     raise RuntimeError(f"{type(last_error).__name__}: {last_error}")
 
 
-def _extract(run_id: Any, kind: str, entries: list[dict], progress_cb=None) -> dict[str, dict]:
+# What the LAST extract_brands call had to do about Claude: {"fallback_calls": N, "error": "..."}.
+# The runner reads this after the step to put an honest "fell back to OpenAI" line on the run page.
+last_fallback = {"fallback_calls": 0, "error": ""}
+
+
+def _extract(run_id: Any, kind: str, entries: list[dict], progress_cb=None,
+             provider_force: str | None = None) -> dict[str, dict]:
     """entries: [{"key", "text"}] of one kind.  Looks them up in the table, sends the missing ones to the AI (20 per
     call, 4 calls at a time), saves the answers and logs the usage.  Returns {key: result} for all entries.
     A failed call is not saved, so those products are tried again next time."""
@@ -317,7 +325,7 @@ def _extract(run_id: Any, kind: str, entries: list[dict], progress_cb=None) -> d
     conn = _db()
     try:
         prompt_version = PROMPT_VERSION if kind == "vendor" else LISTING_PROMPT_VERSION
-        provider, model, (price_in, price_out) = _selected_provider()
+        provider, model, (price_in, price_out) = _selected_provider(provider_force)
         results = _lookup(conn, list(unique), prompt_version=prompt_version)
         missing = [e for k, e in unique.items() if k not in results]
         usage = {"calls": 0, "tokens_in": 0, "tokens_out": 0, "sent": 0, "error": ""}
@@ -329,16 +337,40 @@ def _extract(run_id: Any, kind: str, entries: list[dict], progress_cb=None) -> d
                 from openai import OpenAI
                 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
             batches = [missing[i:i + BATCH_SIZE] for i in range(0, len(missing), BATCH_SIZE)]
+            fallback_box: dict = {}          # built once, on the first Claude failure
+
+            def _openai_fallback():
+                if "client" not in fallback_box:
+                    fallback_box["client"] = None
+                    if os.getenv("OPENAI_API_KEY"):
+                        try:
+                            from openai import OpenAI
+                            fallback_box["client"] = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+                        except ImportError:
+                            pass
+                return fallback_box["client"]
 
             def run(batch: list[dict]):
+                """-> (batch, answers|None, tokens_in, tokens_out, error, model_used)"""
                 try:
-                    return batch, *_call(client, batch, provider=provider, model=model), ""
+                    return batch, *_call(client, batch, provider=provider, model=model), "", model
                 except Exception as exc:  # noqa: BLE001
-                    return batch, None, 0, 0, str(exc)
+                    # Claude did not answer this batch (dead key, outage): OpenAI does it instead (03.12)
+                    oa = _openai_fallback() if provider == "anthropic" else None
+                    if oa is not None:
+                        try:
+                            out = _call(oa, batch, provider="openai", model=OPENAI_MODEL)
+                            last_fallback["fallback_calls"] += 1
+                            last_fallback["error"] = last_fallback["error"] or f"{type(exc).__name__}: {exc}"[:200]
+                            log.info("[brand_extractor] Claude failed a batch (%s); OpenAI answered it", exc)
+                            return batch, *out, "", OPENAI_MODEL
+                        except Exception as exc2:  # noqa: BLE001
+                            return batch, None, 0, 0, str(exc2), model
+                    return batch, None, 0, 0, str(exc), model
 
             done = 0
             with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-                for batch, answers, t_in, t_out, error in pool.map(run, batches):
+                for batch, answers, t_in, t_out, error, model_used in pool.map(run, batches):
                     usage["calls"] += 1
                     usage["tokens_in"] += t_in
                     usage["tokens_out"] += t_out
@@ -353,7 +385,7 @@ def _extract(run_id: Any, kind: str, entries: list[dict], progress_cb=None) -> d
                     for n, e in enumerate(batch):
                         results[e["key"]] = _result(kind, e["text"], answers.get(str(n)) or {})
                         rows.append((e["key"], kind, json.dumps(results[e["key"]], ensure_ascii=False),
-                                     model, prompt_version))
+                                     model_used, prompt_version))
                     with database._LOCK:
                         conn.executemany("INSERT OR REPLACE INTO ai_field_cache(key, kind, result_json, model, "
                                          "prompt_version) VALUES (?, ?, ?, ?, ?)", rows)
@@ -375,8 +407,10 @@ def _extract(run_id: Any, kind: str, entries: list[dict], progress_cb=None) -> d
 # Public entry points (runner.py)
 # --------------------------------------------------------------------------- #
 
-def extract_brands(rows: list, run_id: int = 0, progress_cb=None) -> dict[int, dict]:
+def extract_brands(rows: list, run_id: int = 0, progress_cb=None,
+                   provider: str | None = None) -> dict[int, dict]:
     """Extract row fields and Amazon keywords, including manufacturer+MPN for untitled rows."""
+    last_fallback.update(fallback_calls=0, error="")
     keyed = []
     for row in rows:
         title = str(getattr(row, "title", "") or "").strip()
@@ -400,6 +434,7 @@ def extract_brands(rows: list, run_id: int = 0, progress_cb=None) -> dict[int, d
         run_id, "vendor",
         [{"key": key, **entry} for _, key, entry in keyed],
         progress_cb,
+        provider_force=provider,
     )
     out = {row_idx: results[key] for row_idx, key, _ in keyed if key in results}
     # safety check: a count that is really the shipping case ("24 Count" for "24 (8x3)/5 ct.") -> the real unit

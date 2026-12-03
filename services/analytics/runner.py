@@ -2255,10 +2255,18 @@ def _run_pipeline(
             with _ai_step(run_id, "AI reads vendor titles"):
                 ai_extracted = extract_brands(
                     original_source_rows, run_id, progress_cb=_extraction_progress,
+                    # the "old" scorer reproduces the old pipeline: the reader runs pure OpenAI
+                    provider="openai" if scoring_method == "old" else None,
                 )
                 for row_idx, fields in ai_extracted.items():
                     extracted_brands.setdefault(row_idx, {}).update(fields)
             _save_extracted_brands(run_id, extracted_brands)
+            from services.analytics.brand_extractor import last_fallback as _kw_fallback
+            if _kw_fallback.get("fallback_calls"):
+                _add_ai_notice(run_id, "AI reads vendor titles", "fell back to OpenAI",
+                               "Anthropic (Claude)", count=int(_kw_fallback["fallback_calls"]),
+                               detail=f"Claude did not answer ({_kw_fallback.get('error') or 'no detail'}); "
+                                      "those batches were read with OpenAI instead.")
             # MERGED with the AI title reader: the keyword step's abbreviation pairs + attributes become the
             # same data_json["ai_unabbrev"] record the reader used to write, so the matcher reads them LAST,
             # exactly as before, with no extra AI call.  Cached results are written too (the record check is
@@ -2268,7 +2276,7 @@ def _run_pipeline(
                     from services.analytics.brand_extractor import PROMPT_VERSION as _kw_prompt_version
                     from services.analytics.brand_extractor import _selected_provider
                     from services.analytics.matching_core.agents.attr_ai import record_from_keyword_extraction
-                    _kw_model = _selected_provider()[1]
+                    _kw_model = _selected_provider("openai" if scoring_method == "old" else None)[1]
                     _rows_by_idx = {r.row_idx: r for r in original_source_rows}
                     for row_idx, fields in ai_extracted.items():
                         r = _rows_by_idx.get(row_idx)

@@ -1692,6 +1692,8 @@ def score_amazon_item(
     source: dict,
     amazon: dict,
     additional_keywords: Iterable[str] | None = None,
+    extracted: dict | None = None,
+    mode: str = "cpg",
 ) -> dict:
     """
     Return the breakdown dict plus a string verdict for the UI:
@@ -1703,7 +1705,7 @@ def score_amazon_item(
     table (keys `threshold_verified` / `threshold_review`); callers that
     want different thresholds should recompute the verdict themselves.
     """
-    scores = calculate_confidence(source, amazon, additional_keywords)
+    scores = calculate_confidence(source, amazon, additional_keywords, extracted=extracted, mode=mode)
     conf = scores["confidence_score"]
     # Size or gender contradiction overrides pack_mismatch — these are hard
     # rejects regardless of any other signal.
