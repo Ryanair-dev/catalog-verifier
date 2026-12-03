@@ -294,6 +294,27 @@ def catalog_source(company: str = "Ford Medical") -> tuple[CatalogIndex, dict]:
     return catalog_index(company), brand_map(company)
 
 
+def find_split_children(po_ids: list[int]) -> dict[int, list[int]]:
+    """{parent PO: [POs split off from it]} for many POs in ONE query (same
+    `SplittedFromPOId` link as find_split_pos). Used by the PO Analytics
+    watchlist so a watched PO's split gets tracked on its own Monday ETA."""
+    ids = sorted({int(p) for p in po_ids if p})
+    if not ids:
+        return {}
+    conn = _connect()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT SplittedFromPOId, ID FROM sellercloud.Purchase WHERE SplittedFromPOId IN ("
+            + ", ".join(["%s"] * len(ids)) + ")", tuple(ids))
+        out: dict[int, list[int]] = {}
+        for parent, child in cur.fetchall():
+            out.setdefault(int(parent), []).append(int(child))
+        return out
+    finally:
+        conn.close()
+
+
 def find_split_pos(po_id: int) -> list[int]:
     """PO IDs that were split off FROM `po_id` -- i.e. every row in the live
     `sellercloud.Purchase` mirror whose `SplittedFromPOId` equals it. Confirmed
