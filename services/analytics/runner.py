@@ -2020,6 +2020,19 @@ def _note_step_crash(run_id: int, step: str, exc: BaseException) -> None:
         log.exception("Could not save the AI notice for run %s", run_id)
 
 
+def _note_title_cleanup_failure(run_id: int, exc: BaseException) -> None:
+    """Some title batches failed even after retries (the rest were kept): say how many, not 'skipped'."""
+    failed = getattr(exc, "failed_titles", None)
+    if failed is None:
+        _note_step_crash(run_id, "Amazon title cleanup", exc)
+        return
+    try:
+        _add_ai_notice(run_id, "Amazon title cleanup", "left some titles uncleaned", "this app", failed,
+                       detail=str(exc)[:300], skipped=False)
+    except Exception:  # noqa: BLE001
+        log.exception("Could not save the AI notice for run %s", run_id)
+
+
 def _ping_anthropic() -> str:
     """One tiny request to Claude (1 output token, no retries, short timeout) before a run's Claude steps start:
     '' when Claude answers, else the error text.  Costs a fraction of a cent; saves a run from sitting on calls
@@ -2155,17 +2168,18 @@ def _run_pipeline(
                         progress_cb=_clean_progress,
                         run_id=run_id,
                     )
-                for items in candidates_by_row.values():
-                    for item, _ in items:
-                        title = (item.get("title") or "").strip()
-                        if title in cleaned:
-                            item["matching_title"] = cleaned[title]
             except Exception as exc:
+                cleaned = getattr(exc, "partial", None) or {}   # PartialCleanup: keep the batches that worked
                 log.exception(
-                    "Amazon-title cleanup failed for run %s; using original titles",
-                    run_id,
+                    "Amazon-title cleanup failed for run %s; %d title(s) cleaned, the rest keep the original",
+                    run_id, len(cleaned),
                 )
-                _note_step_crash(run_id, "Amazon title cleanup", exc)
+                _note_title_cleanup_failure(run_id, exc)
+            for items in candidates_by_row.values():
+                for item, _ in items:
+                    title = (item.get("title") or "").strip()
+                    if title in cleaned:
+                        item["matching_title"] = cleaned[title]
  
         # ------------------------------------------------------------------ #
         # Helper: check for pause/stop after each major step
@@ -2873,13 +2887,14 @@ def _clean_titles_for(run_id: int, items: list[tuple[dict, str]]) -> None:
         from services.analytics.data_cleaning.amazon_title_cleaner import clean_amazon_titles
         with _ai_step(run_id, "Amazon title cleanup"):
             cleaned = clean_amazon_titles(titles, run_id=run_id)
-        for it, _ in items:
-            t = (it.get("title") or "").strip()
-            if t in cleaned:
-                it["matching_title"] = cleaned[t]
-    except Exception as exc:  # noqa: BLE001 - the original titles are used
+    except Exception as exc:  # noqa: BLE001 - titles that weren't cleaned keep the original
+        cleaned = getattr(exc, "partial", None) or {}
         log.exception("Amazon-title cleanup failed for run %s (post-run search)", run_id)
-        _note_step_crash(run_id, "Amazon title cleanup", exc)
+        _note_title_cleanup_failure(run_id, exc)
+    for it, _ in items:
+        t = (it.get("title") or "").strip()
+        if t in cleaned:
+            it["matching_title"] = cleaned[t]
 
 
 def _post_verifier_job(run_id: int, stop: threading.Event) -> None:

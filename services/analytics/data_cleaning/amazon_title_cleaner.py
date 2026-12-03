@@ -18,6 +18,19 @@ PRICE_INPUT_PER_MILLION = 0.80
 PRICE_OUTPUT_PER_MILLION = 4.00
 
 
+BATCH_RETRIES = 2      # a malformed-JSON / timed-out batch is usually fine on the next try
+
+
+class PartialCleanup(RuntimeError):
+    """Some batches still failed after retries. `partial` holds every title that WAS cleaned, so callers
+    keep those instead of dropping the whole step (run 284 lost all its cleaned titles over one batch)."""
+
+    def __init__(self, message: str, partial: dict[str, str], failed_titles: int):
+        super().__init__(message)
+        self.partial = partial
+        self.failed_titles = failed_titles
+
+
 def _batches(items: list[str], size: int):
     for start in range(0, len(items), size):
         yield items[start:start + size]
@@ -152,7 +165,7 @@ def clean_amazon_titles(titles: list[str], progress_cb=None, run_id: int | None 
     client = anthropic.Anthropic(api_key=api_key)
     batches = list(_batches(titles, BATCH_SIZE))
     result: dict[str, str] = {}
-    failures: list[Exception] = []
+    failed: list[tuple[list[str], Exception]] = []
     done = 0
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
         futures = {
@@ -165,13 +178,27 @@ def clean_amazon_titles(titles: list[str], progress_cb=None, run_id: int | None 
                 cleaned, tokens_in, tokens_out = future.result()
                 result.update(zip(batch, cleaned))
             except Exception as exc:
-                failures.append(exc)
+                failed.append((batch, exc))
                 log.exception("Amazon-title cleanup batch failed")
             done += len(batch)
             if progress_cb:
                 progress_cb(done, len(titles))
-    if failures:
-        raise RuntimeError(
-            f"Amazon-title cleanup failed for {len(failures)} batch(es): {failures[0]}"
-        ) from failures[0]
+    for _ in range(BATCH_RETRIES):
+        if not failed:
+            break
+        retry, failed = failed, []
+        for batch, _exc in retry:
+            try:
+                cleaned, _tin, _tout = _clean_batch_with_usage(client, batch, run_id)
+                result.update(zip(batch, cleaned))
+            except Exception as exc:
+                failed.append((batch, exc))
+                log.warning("Amazon-title cleanup batch failed again: %s", exc)
+    if failed:
+        n_titles = sum(len(b) for b, _ in failed)
+        raise PartialCleanup(
+            f"Amazon-title cleanup failed for {len(failed)} batch(es) after {BATCH_RETRIES} retries "
+            f"({n_titles} of {len(titles)} titles kept their original): {failed[0][1]}",
+            result, n_titles,
+        ) from failed[0][1]
     return result

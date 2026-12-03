@@ -307,6 +307,12 @@ Vendor titles often put the SHIPPING CASE before the product's own size or count
 
 ## Changelog
 
+**2026-12-03b** — Amazon title cleanup: one bad batch no longer throws away the whole step.
+- User: "got this error: Amazon title cleanup: this app — stopped on a program error. Skipped for this run."
+- Found: run 284 ("2026 2027 Hollister Catalogue") notice detail `RuntimeError: Amazon-title cleanup failed for 1 batch(es): Expecting ',' delimiter: line 16 column 93` — Claude returned malformed JSON for one 20-title batch. `amazon_title_cleaner.clean_amazon_titles` raised on ANY failed batch and both runner call sites then dropped ALL cleaned titles (every other batch's work) and reported "skipped". Run 280 had the same outcome from 15 timed-out batches.
+- `services/analytics/data_cleaning/amazon_title_cleaner.py`: failed batches are retried up to `BATCH_RETRIES` (2) more times; if some still fail it raises `PartialCleanup` carrying `partial` (every cleaned title) + `failed_titles`. `services/analytics/runner.py` (run pipeline + post-run agent search): apply `exc.partial` either way; new `_note_title_cleanup_failure` adds "Amazon title cleanup: this app left some titles uncleaned" (count = titles, not skipped) instead of the program-error notice; other errors still go through `_note_step_crash`.
+- Verified: new `tests/test_amazon_title_cleaner_retry.py` (flaky batch fixed by a retry, permanently broken batch -> partial kept, retried 1+2 times); 65 tests pass. Needs a backend restart. Run 284's matching already used original titles; a new run would clean them.
+
 **2026-12-03** — "Export families" errored on big runs (ATS Multibrand Beauty, run 280): 6+ min -> ~45-60 s.
 - User: "the server got an error when using the buttons on the ats multibrand beauty thing from one of the users could you please check logs". The pre-08:30 server log was gone (the restart overwrote it; the tunnel log only records connection failures), so every run-page endpoint was replayed against run 280 (1,427 rows, 21,037 candidates): detail 13 s, brands 3 s, Export Excel 33 s, Families 59 s (cold), post-AI estimate 39 s, **Export families > 300 s** — always past the Cloudflare tunnel's 100 s cut-off.
 - Cause (profiled): `vendor_families.write_workbook` took 371 s, nearly all in `ws2.max_row` called after every appended Pairs row (openpyxl rescans the sheet -> quadratic); then a new `Alignment` object per cell (~340k cells) in the styling pass; plus `run_families_export` rebuilding the families (30-50 s) even right after the Families list built them.
