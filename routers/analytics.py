@@ -2041,7 +2041,7 @@ async def create_analytics_run(
     if scoring_method not in SCORING_METHODS:
         raise HTTPException(
             status_code=400,
-            detail="scoring_method must be one of: weighted, cascade, classifier",
+            detail="scoring_method must be one of: weighted, cascade, classifier, old",
         )
     if (use_query_agent or use_llm_verifier or use_ai_reader or clean_amazon_titles) and not os.getenv("ANTHROPIC_API_KEY"):
         raise HTTPException(
@@ -2217,7 +2217,7 @@ def analytics_quick_search(body: dict = Body(...)) -> dict[str, Any]:
     mode     = str(body.get("vetting_mode") or "cpg").lower()
     scoring_method = str(body.get("scoring_method") or "weighted").strip().lower()
     if scoring_method not in SCORING_METHODS:
-        raise HTTPException(status_code=400, detail="scoring_method must be one of: weighted, cascade, classifier")
+        raise HTTPException(status_code=400, detail="scoring_method must be one of: weighted, cascade, classifier, old")
     max_rank = int(body.get("max_rank") or 0)
     min_rank = int(body.get("min_rank") or 0)
 

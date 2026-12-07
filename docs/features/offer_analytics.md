@@ -307,6 +307,13 @@ Vendor titles often put the SHIPPING CASE before the product's own size or count
 
 ## Changelog
 
+**2026-12-07** — "Old scorer" added as a 4th scoring method (only that part of Kate's unmerged `feature/vision-check` / PR #15).
+- User: "she didnt add the old verifier into the offer analysis?" then "could you please only add the old scorer to the app". Main only offered Weighted / Cascade / Classifier; Kate's commit 07abd0a ("returned old scorer to the ui") is on her unmerged branch and also REPLACES the wizard's choices with "Cascade (new)" + "Old scorer", flips the default to cascade, wires the OpenAI keyword-reader fallback (her b35344d) for old runs, changes the conflict badge query and deletes `tests/scoring/test_title_cleaner_fallback.py`.
+- Taken from 07abd0a verbatim (git apply): `matching_core/adapter.py` — `SCORING_METHODS` += "old", `OLD_MATCHER_BUILD`, `_score_old()` (old_matcher.score_amazon_item alone decides; no variant gate / pack rules / decisive brand+MPN / UPC-unconfirmed), routed first in `score_pair` and `score_export_pair` (every run / rescore / Quick Search / Scan / Verify path goes through these two); `old_matcher.score_amazon_item(extracted=, mode=)` passed through to `calculate_confidence`.
+- Added here: "Old scorer" as a 4th `<option>` in all three scoring selects (Weighted / Cascade / Classifier kept, default unchanged), its help text (no OpenAI-reader claim — that part isn't taken), "old" in the routers' scoring_method error messages. `app.js?v=85`.
+- Not taken: vision check, OpenAI fallback, old-run OpenAI reader, conflict-badge change, test deletion, default change.
+- Verified: new `tests/test_old_scorer_option.py` (UPC exact -> 100 Approved, other product -> Not Approved, explanation says Old scorer); 66 tests pass; headless Edge: wizard lists "Weighted | Cascade | Classifier | Old scorer" with the help text (screenshot checked). Scoring test (123 anchors, cpg + medical): old scorer -65 (0 wrong approved, 1 correct rejected, 62 review, 44 correct approved) vs cascade -69. Needs a backend restart.
+
 **2026-12-03b** — Amazon title cleanup: one bad batch no longer throws away the whole step.
 - User: "got this error: Amazon title cleanup: this app — stopped on a program error. Skipped for this run."
 - Found: run 284 ("2026 2027 Hollister Catalogue") notice detail `RuntimeError: Amazon-title cleanup failed for 1 batch(es): Expecting ',' delimiter: line 16 column 93` — Claude returned malformed JSON for one 20-title batch. `amazon_title_cleaner.clean_amazon_titles` raised on ANY failed batch and both runner call sites then dropped ALL cleaned titles (every other batch's work) and reported "skipped". Run 280 had the same outcome from 15 timed-out batches.

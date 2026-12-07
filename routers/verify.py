@@ -89,7 +89,7 @@ async def verify(
     if scoring_method not in SCORING_METHODS:
         raise HTTPException(
             status_code=400,
-            detail="scoring_method must be one of: weighted, cascade, classifier",
+            detail="scoring_method must be one of: weighted, cascade, classifier, old",
         )
 
     # Prefer the categorised library from SQLite; the form-posted list is a

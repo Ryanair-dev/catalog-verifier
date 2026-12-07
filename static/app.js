@@ -4656,6 +4656,7 @@
         weighted: "Choose this for a balanced, easy-to-understand score. UPC, part number, brand, and title add points; clear conflicts lower the score.",
         cascade: "Choose this when you want clear rules checked in order. Strong identifier and attribute matches win first; title similarity is a fallback.",
         classifier: "Choose this when you want a trained model to weigh the signals together. It gives a match probability instead of a simple point total.",
+        old: "The scorer from before the November rewrite, run exactly as it was (brand 70 + product type 20 + part number 10, UPC match = 100; 90+ Approved, 35+ Review). None of the new rules apply: no pack rules, variant check or UPC double-check. Use it to compare old vs new results.",
       };
       help.textContent = descriptions[select.value] || descriptions.weighted;
     }
