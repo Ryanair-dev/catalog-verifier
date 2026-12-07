@@ -17,6 +17,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from routers import corp_sku_review  # CORP SKU Review (weekly Monday workbook)
 from routers import run_families  # NEW: vendor families (Group by family panel + families download)
 from routers import analytics, barcode, brand_analytics, competitor_analysis, create_po, eligibility, export, feedback, generic_check, health_check, library, marketplace_blacklist, mpn_check, pairs, po_analytics, reports, scans, seller_analytics, settings, storage_fees, vendor_offers, verify, walmart
 from services import database  # side-effect: ensures DB tables exist
@@ -223,6 +224,15 @@ async def _lifespan(app: FastAPI):
         _delayed_start(240, reports_po_pnl.start_scheduler)
     except Exception:
         pass
+    # CORP SKU Review (services/corp_sku_review.py): Mondays 08:00 ET. Its first
+    # loop only computes the next run (cheap), unless the app starts on a Monday
+    # morning before noon with no run yet -- then it runs (catch-up). +810s so
+    # the SellerCloud catalog cache is warm by then.
+    try:
+        from services import corp_sku_review as _csr
+        _delayed_start(810, _csr.start_scheduler)
+    except Exception:
+        pass
     yield
     try:
         from services import health_check
@@ -334,6 +344,7 @@ app.include_router(seller_analytics.router, prefix="/api", tags=["seller-analyti
 app.include_router(competitor_analysis.router, prefix="/api", tags=["competitor-analysis"])
 app.include_router(reports.router,          prefix="/api", tags=["reports"])
 app.include_router(marketplace_blacklist.router, prefix="/api", tags=["marketplace-blacklist"])  # writes Azure SQL
+app.include_router(corp_sku_review.router, prefix="/api", tags=["corp-sku-review"])
 
 
 @app.get("/api/health")

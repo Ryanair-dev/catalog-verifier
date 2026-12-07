@@ -32,6 +32,7 @@ This file is read automatically by Claude Code at the start of every session. It
 | [`toolbox.md`](docs/features/toolbox.md) | Toolbox — Eligibility/Storage/Generic ASIN Check, Check Brand, MPN Check, Quick Search |
 | [`walmart_catalog.md`](docs/features/walmart_catalog.md) | Walmart Catalog — Walmart marketplace Offer Analysis |
 | [`blacklist.md`](docs/features/blacklist.md) | Marketplace Blacklist — SKUs/Listing IDs blocked per store, stored in Azure SQL (writes!); sidebar "Blacklist" tab (iframed page). NOT the Pair-Manager `blacklisted_pairs` |
+| [`corp_sku_review.md`](docs/features/corp_sku_review.md) | CORP SKU Review — weekly Monday 08:00 ET workbook for Lalita from the Corporate Returns Monday board (Azure mirror) + SellerCloud + Offer Analysis search + Keepa; Teams ping |
 | [`verify_scan.md`](docs/features/verify_scan.md) | Verify / Scan — the original (legacy) verify-flow scoring engine + Match-from-Keepa mode |
 
 **Infra** (`docs/infra/`):
@@ -103,6 +104,7 @@ catalog-verifier/
 │   ├── mpn_check.py                 Toolbox: MPN → qty/case lookup
 │   ├── health_check.py              Pair Library weekly catalog health-check job
 │   ├── walmart.py                   Walmart Catalog Offer Analysis
+│   ├── corp_sku_review.py           CORP SKU Review status / Run now / latest download
 │   ├── marketplace_blacklist.py     Marketplace Blacklist API (/api/marketplace-blacklist) — WRITES Azure SQL
 │   ├── export.py                    Excel export for verify flow (20-column layout)
 │   ├── barcode.py                   5-source barcode lookup chain
@@ -128,6 +130,7 @@ catalog-verifier/
 │   ├── graph_mail.py                PO Analytics' Microsoft Graph sendMail wrapper
 │   ├── match_feedback.py            Local snapshot of every match report (match_feedback table)
 │   ├── monday_reports.py            Sends match reports to the "Match Reports" Monday board (retry, duplicate count)
+│   ├── corp_sku_review.py           CORP SKU Review: Monday mirror → SellerCloud → ASIN search → Keepa → workbook; Mondays 08:00 ET scheduler
 │   ├── teams_notify.py              Shared Teams webhook notifier — Offer/Brand Analytics + Vendor Offers export completion pings
 │   ├── eligibility_warmer.py        Idle-time scheduler filling eligibility_cache for every Price Desk ASIN
 │   ├── job_results.py               Finished export files on disk (data/job_results, 14 days) — Seller/PO/Vendor Offers exports
@@ -277,6 +280,7 @@ A from-scratch opinionated Azure SQL (T-SQL) target schema already exists as a d
 | `SELLERCLOUD_USERNAME` / `SELLERCLOUD_PASSWORD` / `SELLERCLOUD_API_BASE` | Optional | `services/sellercloud/config.py` — Create SKUs (SellerCloud REST API) |
 | `WALMART_CLIENT_ID` / `WALMART_CLIENT_SECRET` | Optional | `services/walmart/config.py` — see `docs/features/walmart_catalog.md` |
 | `TEAMS_WEBHOOK_URL` | Optional | `services/teams_notify.py` — Offer/Brand Analytics + Vendor Offers export completion pings to a Teams group chat |
+| `CORP_REVIEW_OUTPUT_DIR` / `CORP_REVIEW_TEAMS_WEBHOOK_URL` | Optional | `services/corp_sku_review.py` — where the weekly CORP SKU Review .xlsx is saved, and the Teams chat it pings |
 | `FBI_API_KEY` | Optional | Ford Medical's internal FBI REST API (investigated, not used as the primary path — see `docs/features/vendor_offers.md`'s 2026-09-23 entry) |
 
 ---
