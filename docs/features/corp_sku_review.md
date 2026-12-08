@@ -16,9 +16,11 @@ Due: Mondays by 12:00 PM. The app runs it at **08:00 America/New_York**. If the 
 
 `services/corp_sku_review.py` (logic + scheduler), `routers/corp_sku_review.py` (API + Tasks panel).
 
-1. **Monday board, read from Azure's Monday mirror** (`monday` schema in fbidb, same approach as
-   `services/monday_eta.py`, no Monday API tokens). Board found by **name**
-   (`CORP_REVIEW_BOARD_NAME`, default "Corporate Returns - DMs and extra product"), group by
+1. **Monday board, read with the Monday API** (`MONDAY_API_TOKEN`, the same token Match Reports
+   uses; board `CORP_REVIEW_BOARD_ID`, default 7472049249). The Azure Monday mirror (`monday`
+   schema in fbidb, like `services/monday_eta.py`) does **not** sync this board: only its name is
+   there, no groups or items (checked 2026-12-08). So the mirror is used only when no token is
+   set (by board **name** `CORP_REVIEW_BOARD_NAME`), which today returns 0 items. Group by
    **title** (`CORP_REVIEW_GROUP`, default "Require Review"), columns by **title** ("Our sku",
    "Units", "Unit Price", "Disposition", "Debit Memo Reason"). Only items whose Disposition text
    is `CORP_REVIEW_DISPOSITION` (default "ECOM Review"). Item name = MPN. Order = created_at.
@@ -79,6 +81,8 @@ Settings > Tasks Running shows the scheduler card (with a **Run now** button) an
 |---|---|---|
 | `CORP_REVIEW_OUTPUT_DIR` | (none) | folder for the .xlsx (Lalita\CORP) |
 | `CORP_REVIEW_TEAMS_WEBHOOK_URL` | (none) | Teams card target |
+| `MONDAY_API_TOKEN` | (none) | **needed** to read the board (shared with Match Reports) |
+| `CORP_REVIEW_BOARD_ID` | 7472049249 | board for the API |
 | `CORP_REVIEW_BOARD_NAME` / `CORP_REVIEW_GROUP` / `CORP_REVIEW_DISPOSITION` | see above | board overrides |
 
 Needs the data sources the app already uses: Azure SQL, Keepa, SP-API.
@@ -100,3 +104,15 @@ Needs the data sources the app already uses: Azure SQL, Keepa, SP-API.
   matches, the Offer Analysis run, Keepa/SP-API enrichment — Azure SQL was unreachable from
   the developer laptop. First live check = "Run now" (send=false) on Ryan's PC, compared with
   the hand-made `CORP SKU Review 12.07.2026.xlsx`. **Needs a backend restart.**
+
+**2026-12-08** — Monday via API; first live test.
+- Azure SQL reachable from the developer laptop today. The Monday mirror has the board's name
+  but no groups/items/columns for it (Fivetran syncs 24 other boards), so the mirror read gave
+  0 items. Nobody on the team manages Fivetran, so the board is now read with the Monday API
+  (`MONDAY_API_TOKEN`), with the mirror kept as a fallback. Status card warns when no token.
+- Live test with the 12/07 items (Monday read mocked, Amazon search skipped, no Keepa/SP-API
+  keys on that laptop): SellerCloud vendor titles, main SKUs, the FBA SKU
+  `MMM2670-5_QY100-FBA` → B0058INSA8, amz pack 100, qty/case for all 7 rows match the
+  hand-made file. Rows without an ASIN now keep board order (as done by hand), not SKU order.
+- API reader tested offline with a mocked response (group by title, paging, Disposition filter,
+  board order). Not yet tested against the real Monday API (no token on the developer laptop).

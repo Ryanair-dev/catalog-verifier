@@ -97,9 +97,84 @@ def _num(text) -> float | None:
         return None
 
 
+_MONDAY_API_URL = "https://api.monday.com/v2"
+# The Fivetran mirror in Azure does not sync this board (checked 2026-12-08: only its name is
+# there, no groups/items), so the Monday API is the main source and the mirror only a fallback.
+_DEFAULT_BOARD_ID = "7472049249"
+
+
+def _monday_token() -> str:
+    return os.getenv("MONDAY_API_TOKEN", "").strip()
+
+
+def _board_id() -> str:
+    return os.getenv("CORP_REVIEW_BOARD_ID", _DEFAULT_BOARD_ID).strip()
+
+
+def _monday_gql(query: str, variables: dict) -> dict:
+    r = requests.post(
+        _MONDAY_API_URL,
+        json={"query": query, "variables": variables},
+        headers={"Authorization": _monday_token(), "Content-Type": "application/json",
+                 "API-Version": os.getenv("MONDAY_API_VERSION", "2026-10").strip() or "2026-10"},
+        timeout=60,
+    )
+    r.raise_for_status()
+    body = r.json()
+    if body.get("errors") or body.get("error_message"):
+        raise RuntimeError(f"Monday API: {str(body.get('errors') or body.get('error_message'))[:300]}")
+    return body.get("data") or {}
+
+
+_ITEMS_FIELDS = "cursor items { id name created_at column_values { text column { title } } }"
+
+
+def _raw_items_from_api() -> list[tuple]:
+    """(item_id, name, created_at, column_title, text) rows, same shape as the mirror query."""
+    data = _monday_gql("query ($b: [ID!]) { boards(ids: $b) { name groups { id title } } }",
+                       {"b": [_board_id()]})
+    boards = data.get("boards") or []
+    if not boards:
+        raise RuntimeError(f"Monday API: board {_board_id()} not found or not visible to this token")
+    want = _group_title().lower()
+    gid = next((g["id"] for g in boards[0].get("groups") or []
+                if str(g.get("title") or "").strip().lower() == want), None)
+    if not gid:
+        raise RuntimeError(f"Monday API: group '{_group_title()}' not found on board '{boards[0].get('name')}'")
+    page = (_monday_gql(
+        "query ($b: [ID!], $g: [String]) { boards(ids: $b) { groups(ids: $g) { items_page(limit: 500) { "
+        + _ITEMS_FIELDS + " } } } }", {"b": [_board_id()], "g": [gid]})
+        ["boards"][0]["groups"][0]["items_page"])
+    items = list(page.get("items") or [])
+    cursor = page.get("cursor")
+    while cursor:
+        page = _monday_gql("query ($c: String!) { next_items_page(limit: 500, cursor: $c) { "
+                           + _ITEMS_FIELDS + " } }", {"c": cursor})["next_items_page"]
+        items += page.get("items") or []
+        cursor = page.get("cursor")
+    rows = []
+    for it in items:
+        created = None
+        try:
+            created = dt.datetime.fromisoformat(str(it.get("created_at") or "").replace("Z", "+00:00")).replace(tzinfo=None)
+        except ValueError:
+            pass
+        iid = int(it["id"])
+        rows.append((iid, it.get("name"), created, None, None))
+        for cv in it.get("column_values") or []:
+            rows.append((iid, it.get("name"), created, (cv.get("column") or {}).get("title"), cv.get("text")))
+    return rows
+
+
 def fetch_review_items() -> list[dict]:
     """Items in the board's review group whose Disposition is ECOM Review, in board order.
-    Raises on any Azure problem (the scheduler retries)."""
+    Monday API when MONDAY_API_TOKEN is set, else the Azure mirror. Raises on any problem
+    (the scheduler retries)."""
+    rows = _raw_items_from_api() if _monday_token() else _raw_items_from_mirror()
+    return _review_items(rows)
+
+
+def _raw_items_from_mirror() -> list[tuple]:
     conn = azure_sql._connect()
     try:
         cur = conn.cursor()
@@ -119,9 +194,12 @@ def fetch_review_items() -> list[dict]:
             """,
             (_board_name(), _group_title(), *titles),
         )
-        rows = cur.fetchall()
+        return cur.fetchall()
     finally:
         conn.close()
+
+
+def _review_items(rows: list[tuple]) -> list[dict]:
     if not rows:
         return []
     by_title = {v.lower(): k for k, v in _COL_TITLES.items()}
@@ -581,8 +659,8 @@ def run_review(day: dt.date | None = None, should_stop=None, progress=None) -> d
                 k.get("title") or r.get("search_title") or "", r["qty_case"], r.get("sku_qy"),
                 k.get("package_qty"))
 
-    # ASIN rows on top (A-Z), the rest after, as done by hand.
-    rows.sort(key=lambda r: (not r["asin"], r["asin"] or "", r["sku"]))
+    # ASIN rows on top (A-Z), the rest after in board order, as done by hand (sort is stable).
+    rows.sort(key=lambda r: (not r["asin"], r["asin"] or ""))
     step("building the workbook")
     blob = build_workbook(items, rows, keepa, review)
     summary.update({
@@ -843,6 +921,8 @@ def scheduler_status() -> dict:
         summary = "no runs yet"
     if not os.getenv("CORP_REVIEW_OUTPUT_DIR", "").strip():
         summary += " | CORP_REVIEW_OUTPUT_DIR not set (file only in Saved files)"
+    if not _monday_token():
+        summary += " | MONDAY_API_TOKEN not set (Monday board can't be read; the Azure mirror does not sync it)"
     if not _teams_url():
         summary += " | CORP_REVIEW_TEAMS_WEBHOOK_URL not set (no Teams ping)"
     return {
@@ -858,4 +938,5 @@ def scheduler_status() -> dict:
         "last_cycle": dict(_last_cycle) or None,
         "output_dir_set": bool(os.getenv("CORP_REVIEW_OUTPUT_DIR", "").strip()),
         "teams_set": bool(_teams_url()),
+        "monday_source": "api" if _monday_token() else "azure mirror",
     }

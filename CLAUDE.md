@@ -280,7 +280,7 @@ A from-scratch opinionated Azure SQL (T-SQL) target schema already exists as a d
 | `SELLERCLOUD_USERNAME` / `SELLERCLOUD_PASSWORD` / `SELLERCLOUD_API_BASE` | Optional | `services/sellercloud/config.py` — Create SKUs (SellerCloud REST API) |
 | `WALMART_CLIENT_ID` / `WALMART_CLIENT_SECRET` | Optional | `services/walmart/config.py` — see `docs/features/walmart_catalog.md` |
 | `TEAMS_WEBHOOK_URL` | Optional | `services/teams_notify.py` — Offer/Brand Analytics + Vendor Offers export completion pings to a Teams group chat |
-| `CORP_REVIEW_OUTPUT_DIR` / `CORP_REVIEW_TEAMS_WEBHOOK_URL` | Optional | `services/corp_sku_review.py` — where the weekly CORP SKU Review .xlsx is saved, and the Teams chat it pings |
+| `CORP_REVIEW_OUTPUT_DIR` / `CORP_REVIEW_TEAMS_WEBHOOK_URL` | Optional | `services/corp_sku_review.py` — where the weekly CORP SKU Review .xlsx is saved, and the Teams chat it pings. It reads the Monday board with `MONDAY_API_TOKEN` (board id `CORP_REVIEW_BOARD_ID`, default 7472049249); the Azure mirror does not sync that board |
 | `FBI_API_KEY` | Optional | Ford Medical's internal FBI REST API (investigated, not used as the primary path — see `docs/features/vendor_offers.md`'s 2026-09-23 entry) |
 
 ---
