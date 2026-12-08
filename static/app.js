@@ -315,6 +315,42 @@
   };
   const confidenceTone = (verdict) =>
     verdict === "Approved" ? "ok" : verdict === "Review" ? "warn" : "bad";
+  // ---- listing-photo lightbox (2026-12-04): click a row's thumbnail -> photos full size ----
+  function _openImageLightbox(urls, idx) {
+    let lb = document.getElementById("amz-lightbox");
+    if (!lb) {
+      lb = document.createElement("div");
+      lb.id = "amz-lightbox";
+      lb.style.cssText = "position:fixed;inset:0;z-index:9999;display:none;background:rgba(15,23,42,.82);align-items:center;justify-content:center;flex-direction:column;gap:12px;cursor:zoom-out;";
+      lb.innerHTML = '<img id="amz-lightbox-img" referrerpolicy="no-referrer" alt="" style="max-width:92vw;max-height:80vh;object-fit:contain;background:#fff;border-radius:10px;">' +
+                     '<div id="amz-lightbox-thumbs" style="display:flex;gap:8px;"></div>';
+      lb.addEventListener("click", () => { lb.style.display = "none"; });
+      document.addEventListener("keydown", (e) => { if (e.key === "Escape") lb.style.display = "none"; });
+      document.body.appendChild(lb);
+    }
+    lb.querySelector("#amz-lightbox-img").src = urls[idx] || urls[0] || "";
+    const strip = lb.querySelector("#amz-lightbox-thumbs");
+    strip.innerHTML = "";
+    if (urls.length > 1) {
+      urls.forEach((u, i) => {
+        const t = document.createElement("img");
+        t.src = u;
+        t.referrerPolicy = "no-referrer";
+        t.style.cssText = "width:56px;height:56px;object-fit:contain;background:#fff;border-radius:6px;cursor:pointer;border:2px solid " + (i === idx ? "#6366f1" : "#e2e8f0") + ";";
+        t.addEventListener("click", (e) => { e.stopPropagation(); _openImageLightbox(urls, i); });
+        strip.appendChild(t);
+      });
+    }
+    lb.style.display = "flex";
+  }
+  document.addEventListener("click", (e) => {
+    const t = e.target && e.target.closest ? e.target.closest(".amz-thumb") : null;
+    if (!t) return;
+    let urls = [];
+    try { urls = JSON.parse(decodeURIComponent(t.dataset.imgs || "")) || []; } catch (_) { urls = []; }
+    _openImageLightbox(urls.length ? urls : [t.src], 0);
+  });
+
   const escapeHtml = (s) => s == null ? "" : String(s)
       .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
       .replace(/"/g,"&quot;").replace(/'/g,"&#039;");
@@ -5102,22 +5138,43 @@
     const box = $("#analytics-run-brands-card");
     if (!box) return;
     const pairs = Array.isArray(j.learned_brands) ? j.learned_brands : [];
-    box.classList.toggle("hidden", !pairs.length);
-    if (!pairs.length) return;
+    box.classList.remove("hidden");           // always shown: the add form lives here too
     const runId = state.analyticsRun.id;
     box.innerHTML =
       `<div style="font-weight:700;margin-bottom:4px;">Learned brands</div>` +
-      `<div style="color:#15803d;margin-bottom:6px;">These count as the same brand: learned from Amazon (the same MPN listed with both brands) or confirmed by AI. Remove one if it is wrong.</div>` +
+      `<div style="color:#15803d;margin-bottom:6px;">These count as the same brand: learned from Amazon (the same MPN listed with both brands), confirmed by AI, or added by you. Remove one if it is wrong.</div>` +
       pairs.map(p => {
         const removed = p.status === "removed";
-        const where = p.learned_in_run === runId ? "learned in this run" : `learned in run ${p.learned_in_run}`;
+        const where = p.source === "manual" ? "" : (p.learned_in_run === runId ? "learned in this run" : `learned in run ${p.learned_in_run}`);
+        const when = (p.created_at || "").slice(0, 10);
+        const how = p.source === "manual" ? "added by hand" + (p.note ? ": " + escapeHtml(p.note) : "")
+          : p.source === "ai" ? "AI: " + escapeHtml(p.note || "same brand family")
+          : "MPN " + escapeHtml(p.evidence_mpn || "");
+        const meta = [how, where, when].filter(Boolean).join(", ");
         return `<div style="display:flex;align-items:center;gap:8px;margin:2px 0;${removed ? "opacity:0.55;" : ""}">
           <b>${escapeHtml(p.sub_brand)} → ${escapeHtml(p.parent_brand)}</b>
-          <span style="color:#4b5563;">(${p.source === "ai" ? "AI: " + escapeHtml(p.note || "same brand family") : "MPN " + escapeHtml(p.evidence_mpn || "")}, ${escapeHtml(where)}${p.used_in_this_run ? ", used here" : ""})</span>
+          <span style="color:#4b5563;">(${meta}${p.used_in_this_run ? ", used here" : ""})</span>
           ${removed ? '<span style="color:#991b1b;">removed — re-score to apply</span>'
             : `<button type="button" class="btn btn-secondary text-xs" data-brand-remove="${escapeHtml(p.sub_key)}|${escapeHtml(p.parent_key)}" style="padding:1px 8px;">Remove</button>`}
         </div>`;
-      }).join("");
+      }).join("") +
+      `<div style="display:flex;align-items:center;gap:6px;margin-top:8px;flex-wrap:wrap;">
+        <input id="brand-add-sub" class="input text-xs" placeholder="Sub-brand (e.g. JOBST)" style="width:160px;">
+        <span style="color:#4b5563;">→</span>
+        <input id="brand-add-parent" class="input text-xs" placeholder="Main brand (e.g. Essity)" style="width:160px;">
+        <button type="button" id="brand-add-btn" class="btn btn-secondary text-xs" style="padding:2px 10px;">Add pair</button>
+      </div>`;
+    const addBtn = box.querySelector("#brand-add-btn");
+    if (addBtn) addBtn.addEventListener("click", async () => {
+      const sub = (box.querySelector("#brand-add-sub")?.value || "").trim();
+      const parent = (box.querySelector("#brand-add-parent")?.value || "").trim();
+      if (!sub || !parent) { showToast("Fill in both brand names", "error"); return; }
+      try {
+        await api("/api/analytics/brand_families/add", { method: "POST", body: { sub_brand: sub, parent_brand: parent } });
+        showToast("Added. Re-score the run to apply it there.", "success");
+        await fetchAnalyticsRunDetail();
+      } catch (e) { showToast("Could not add: " + (e.message || e), "error"); }
+    });
     box.querySelectorAll("[data-brand-remove]").forEach(btn => btn.addEventListener("click", async () => {
       const [sub_key, parent_key] = btn.dataset.brandRemove.split("|");
       const ok = await showConfirm({
@@ -5780,9 +5837,11 @@
       const amz = (c.data && c.data.amazon) || {};
       // Step 0 (2026-12-02): a small listing photo in the row, so the person sees the product without
       // opening the listing. Old runs have no saved photo links -> no image, nothing shown.
-      const amzImg = Array.isArray(amz.images) && amz.images[0] ? amz.images[0] : "";
+      const amzImgs = Array.isArray(amz.images) ? amz.images.filter((u) => typeof u === "string").slice(0, 3) : [];
+      const amzImg = amzImgs[0] || "";
+      // click -> the photos full size (the lightbox below)
       const amzThumb = amzImg
-        ? `<img src="${escapeHtml(amzImg)}" loading="lazy" alt="" referrerpolicy="no-referrer" onerror="this.remove()" style="float:left;width:44px;height:44px;object-fit:contain;margin:0 8px 4px 0;border-radius:6px;background:#fff;border:1px solid #e2e8f0;">`
+        ? `<img src="${escapeHtml(amzImg)}" class="amz-thumb" data-imgs="${encodeURIComponent(JSON.stringify(amzImgs))}" loading="lazy" alt="" title="Click: see the listing photos full size" referrerpolicy="no-referrer" onerror="this.remove()" style="float:left;width:44px;height:44px;object-fit:contain;margin:0 8px 4px 0;border-radius:6px;background:#fff;border:1px solid #e2e8f0;cursor:zoom-in;">`
         : "";
       // The AI image check's answer (image_verdict / image_reason): "different" = check this one first
       const imageBadge = c.image_verdict === "same"

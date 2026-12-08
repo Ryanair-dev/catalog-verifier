@@ -959,7 +959,7 @@
                   Stop AI check
                 </button>
                 <button id="analytics-run-image-check" class="btn btn-secondary text-xs hidden" title="AI image check: Claude looks at the listing photos of approved pairs (barcode matches skipped) and flags the ones whose photos look like another product. Nothing is approved or rejected by this.">
-                  🖼 AI image check
+                  AI image check
                 </button>
                 <button id="analytics-run-image-check-stop" class="btn btn-danger text-xs hidden" title="Stop the AI image check (answers found so far are kept)">
                   Stop image check
@@ -1042,8 +1042,8 @@
                   <div class="search-wrap" style="max-width: 260px; flex: 1;">
                     <svg class="si" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
                     <input id="analytics-run-search" type="text" class="input text-sm w-full" placeholder="Search title, keyword, brand, ASIN, UPC…" />
-                    <button id="analytics-run-image-filter" class="btn btn-secondary text-xs" style="white-space:nowrap;" title="Show only the pairs the AI image check has answered (✓ img / ⚑ Images differ / image?). Click again to show everything.">🖼 checked only</button>
                   </div>
+                  <button id="analytics-run-image-filter" class="btn btn-secondary text-xs" style="white-space:nowrap; flex-shrink:0;" title="Show only the pairs the AI image check has answered (✓ img / ⚑ Images differ / image?). Click again to show everything.">Img checked only</button>
                   <div class="flex items-center gap-2" style="flex-shrink:0; border-left:1px solid #e2e8f0; padding-left:10px;">
                     <span class="text-xs" style="color:#64748b; white-space:nowrap;">BSR</span>
                     <input id="analytics-run-rank-min" type="number" min="0" step="10000" class="input text-xs" style="width:80px;" placeholder="Min" />
@@ -3334,7 +3334,7 @@
   <!-- Each script exactly once: a second app.js / create_po.js tag runs the whole app twice
        (two click handlers per button, e.g. two runs created per "Start run"). -->
   <script src="https://unpkg.com/@lottiefiles/lottie-player@2.0.8/dist/lottie-player.js"></script>
-  <script src="/static/app.js?v=90"></script>
+  <script src="/static/app.js?v=93"></script>
   <script src="/static/families.js?v=10"></script>
   <script src="/static/create_po.js?v=28"></script>
 </body>

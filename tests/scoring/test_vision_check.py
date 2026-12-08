@@ -1,4 +1,4 @@
-"""AI image check (services/analytics/vision_check.py, 2026-12-02): which approved pairs it checks, the
+"""AI image check (the services/analytics/vision_check package, split 2026-12-04): which approved pairs it checks, the
 caching, the pack wording in the question, "no image", and the photo-link reader the saved records use.
 The AI itself is replaced by a fake in these tests.
 
@@ -38,6 +38,7 @@ def run_id():
     with database._LOCK, database._connect() as c:
         c.execute("DELETE FROM analytics_candidates"); c.execute("DELETE FROM analytics_catalog_rows")
         c.execute("DELETE FROM analytics_runs"); c.execute("DELETE FROM vision_cache")
+        c.execute("DELETE FROM vision_fp_cache")
         c.execute("INSERT INTO analytics_runs(id,name,scoring_method) VALUES (5,'t','cascade')")
         c.execute("INSERT INTO analytics_catalog_rows(run_id,row_idx,data_json,extracted_json) VALUES (5,0,?,?)",
                   (json.dumps({"title": "BIOFREEZE Cream Jar 24 (8x3)/3 oz.", "brand": "Biofreeze"}),
@@ -55,10 +56,15 @@ def run_id():
     return 5
 
 
-def test_only_approved_without_barcode_are_checked(run_id):
-    asins = {i["asin"] for i in vc.eligible_items(run_id)}
-    assert asins == {"B0PLAIN001", "B0NOIMG001"}      # barcode approval and Review item are skipped
-    assert vc.count_eligible(run_id) == 2
+def test_approved_pairs_are_checked_review_is_not(run_id):
+    items = {i["asin"]: i for i in vc.eligible_items(run_id)}
+    # barcode approvals are IN since 04.12 (pack-only question); only the Review item stays out
+    assert set(items) == {"B0PLAIN001", "B0NOIMG001", "B0BARCODE1"}
+    assert vc.count_eligible(run_id) == 3
+    assert items["B0BARCODE1"]["barcode_confirmed"] is True
+    assert "Judge ONLY the pack" in vc._user_text(items["B0BARCODE1"])
+    assert items["B0PLAIN001"]["barcode_confirmed"] is False
+    assert "Judge ONLY the pack" not in vc._user_text(items["B0PLAIN001"])
 
 
 def test_pack_note_is_in_the_question(run_id):
@@ -73,7 +79,7 @@ def test_no_image_answer_and_cache(run_id, monkeypatch):
     def fake_claude(client, item):
         calls["n"] += 1
         return "different", "photo shows a roll-on, the vendor item is a cream"
-    monkeypatch.setattr(vc, "_call_claude", fake_claude)
+    monkeypatch.setattr(vc.ai_calls, "_call_claude", fake_claude)
 
     by_asin = {i["asin"]: i for i in vc.eligible_items(run_id)}
     assert vc._check_one(object(), True, by_asin["B0NOIMG001"])[0] == "no_image"
@@ -85,8 +91,8 @@ def test_no_image_answer_and_cache(run_id, monkeypatch):
 
 
 def test_pipeline_writes_answers_and_status(run_id, monkeypatch):
-    monkeypatch.setattr(vc, "_make_client", lambda: (object(), True))
-    monkeypatch.setattr(vc, "_call_claude", lambda client, item: ("same", "same cream"))
+    monkeypatch.setattr(vc.ai_calls, "_make_client", lambda: (object(), True))
+    monkeypatch.setattr(vc.ai_calls, "_call_claude", lambda client, item: ("same", "same cream"))
     vc._pipeline(run_id)
     with database._connect() as c:
         rows = {r[0]: (r[1], r[2]) for r in c.execute(
@@ -95,8 +101,9 @@ def test_pipeline_writes_answers_and_status(run_id, monkeypatch):
                        "FROM analytics_runs WHERE id=?", (run_id,)).fetchone()
     assert rows["B0PLAIN001"][0] == "same"
     assert rows["B0NOIMG001"][0] == "no_image"
-    assert rows["B0BARCODE1"][0] is None and rows["B0REVIEW01"][0] is None     # untouched
-    assert st[0] == "Done" and st[1] == st[2] == 2
+    assert rows["B0BARCODE1"][0] == "same"             # since 04.12: checked too (pack-only question)
+    assert rows["B0REVIEW01"][0] is None               # Review stays untouched
+    assert st[0].startswith("Done") and st[1] == st[2] == 3
 
 
 def test_estimate_shape():

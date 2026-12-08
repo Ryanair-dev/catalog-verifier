@@ -1424,6 +1424,19 @@ def stop_eligibility_endpoint(run_id: int) -> dict[str, Any]:
 
 
 # ── Learned sub-brands (Hygea -> PDI ...) ─────────────────────────────────────
+@router.post("/brand_families/add")
+def add_brand_family(body: dict = Body(...)) -> dict[str, Any]:
+    """Body: {"sub_brand": "JOBST", "parent_brand": "Essity"}.  A pair the person adds by hand;
+    re-score a run to apply it there."""
+    from services.analytics.brand_families import add_pair_manual
+    try:
+        return {"ok": True, **add_pair_manual(str(body.get("sub_brand") or ""),
+                                              str(body.get("parent_brand") or ""),
+                                              str(body.get("note") or ""))}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @router.post("/brand_families/remove")
 def remove_brand_family(body: dict = Body(...)) -> dict[str, Any]:
     """Body: {"sub_key": "hygea", "parent_key": "pdi"}.  The pair is never used or learned again;

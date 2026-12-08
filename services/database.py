@@ -344,6 +344,13 @@ def init_db() -> None:
             " created_at TEXT DEFAULT CURRENT_TIMESTAMP,"
             " PRIMARY KEY (asin, prompt_hash))"
         )
+        # the photo-fingerprint cache: the same photos + the same question answered once,
+        # whatever ASIN they hang on (vision_check/cache.py, 2026-12-04)
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS vision_fp_cache ("
+            " fp_key TEXT PRIMARY KEY, verdict TEXT, reason TEXT, model TEXT,"
+            " created_at TEXT DEFAULT CURRENT_TIMESTAMP)"
+        )
 
         # additive migration — brand column/text saved at wizard time for rescore pre-population
         if not _column_exists(conn, "analytics_runs", "brand_col"):

@@ -1,20 +1,5 @@
 """
-How a vendor states its units, for the two AI steps (2026-11-25). The vendor's title is never changed.
-
-Vendor titles often put the SHIPPING CASE before the product's own size or count, and the keyword AI read the
-case number as the count ("BIOFREEZE Large Patch 24 (8x3)/5 ct." -> "24 Count"; the product is a box of 5).
-The system's own counters (attr_extract, pack_multiplier) already read such titles right; only the AI did not.
-
-  case_shorthand(title)  which part of the title is the case: "24 (8x3)/5 ct." -> {"case_pack": 24, "unit": "5 ct"}
-                         ("16/32 oz." -> 16 + "32 oz"; "1000/1" -> 1000; "8 oz, 12/cs" -> 12). Fractions ("3/4 oz")
-                         and product counts ("100/Box", "36 Count") are not cases. Patterns: patterns.py; units:
-                         the existing SIZE_RE / WEIGHT_RE / attr_extract.UNIT_COUNT_RE.
-  unit_hints(raw)        what the vendor file's own columns say (size, count, case pack, unit of measure), found
-                         by attr_extract.column_roles, the one reader of column names.
-  hint_text(...)         one line for the AI: "vendor file: size 5 ct.; case pack 24 (the shipping case, NOT ...)".
-  fix_case_count(...)    safety check on the AI's answer: a count that is really the case ("24 Count") becomes the
-                         product's unit ("5 Count"), whatever the AI did.
-
+How a vendor states its units, for the two AI steps.
 Used by brand_extractor.extract_brands (keyword AI) and runner._agent_search_row (AI search); pack_multiplier
 uses unit_hints for the case pack and unit of measure.
 """
