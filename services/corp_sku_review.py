@@ -5,13 +5,14 @@ Every Monday (08:00 America/New_York) this builds what was done by hand:
 
 1. Monday board "Corporate Returns - DMs and extra product", group "Require
    Review", Disposition = "ECOM Review" -> one row per item (Item = MPN, Our sku
-   = CORP SKU ending in "-C", Units, Unit Price). Read from Azure's own Monday
-   mirror (`monday` schema in fbidb), NOT the Monday API -- same approach as
-   services/monday_eta.py, so it costs no Monday API budget.
+   = CORP SKU ending in "-C", Units, Unit Price). Read with the Monday API
+   (MONDAY_API_TOKEN): the Azure Monday mirror does not sync this board, it is
+   only a fallback when no token is set.
 2. SellerCloud (services/azure_sql.py catalog view): Vendor title of the CORP
    SKU, the main SKU (CORP SKU without "-C"), and the main SKU's FBA SKUs with
    their ASIN.
-3. Items with no FBA ASIN -> an Offer Analysis run (services/analytics/runner.py,
+3. Still no ASIN -> the Pair Library (Pair Manager's confirmed pairs) by UPC, then MPN.
+   Still nothing -> an Offer Analysis run (services/analytics/runner.py,
    UPC + Item ID + Title search, medical mode). Only 'verified' matches go into
    the Analytics sheet; 'review' matches go to a "Check ASINs" sheet for a person.
    The run also shows up in the Offer Analysis tab, so it can be reviewed there.
@@ -21,14 +22,16 @@ Every Monday (08:00 America/New_York) this builds what was done by hand:
    layout), Keepa, offer (the Monday list), and Check ASINs when needed.
    Formulas follow Ryan's "analytics-final-filler" skill (BB fallback colours,
    referral 8%/15%, prep 0.25, net profit / margin / ROI).
-6. Saved to CORP_REVIEW_OUTPUT_DIR (the Lalita\\CORP SharePoint folder) and to
-   Settings > Saved files; a Teams card goes to CORP_REVIEW_TEAMS_WEBHOOK_URL.
-   Nothing is sent to Lalita automatically -- a person checks the file first.
+6. Saved to Settings > Saved files and emailed (services/graph_mail.py, from
+   datateamautomations@fordmed.com) to CORP_REVIEW_EMAIL_TO. Testing: Dina + Ryan;
+   later Lalita. Copying it to the Lalita\\CORP folder is done by hand (no local
+   folders: the app is meant to move to Azure).
 
 Env (all optional except the data sources the app already uses):
-  CORP_REVIEW_OUTPUT_DIR         folder to save the .xlsx into
-  CORP_REVIEW_TEAMS_WEBHOOK_URL  Workflows "post to chat" webhook for the ping
-  CORP_REVIEW_BOARD_NAME / CORP_REVIEW_GROUP / CORP_REVIEW_DISPOSITION  overrides
+  MONDAY_API_TOKEN               reads the board (shared with Match Reports)
+  CORP_REVIEW_EMAIL_TO / _CC     recipients, comma separated
+  CORP_REVIEW_EMAIL_DETAILS      1 (default) adds run details under the greeting; 0 for Lalita
+  CORP_REVIEW_BOARD_ID / _BOARD_NAME / _GROUP / _DISPOSITION  overrides
 """
 from __future__ import annotations
 
@@ -40,7 +43,6 @@ import os
 import re
 import threading
 import time
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import requests
@@ -281,6 +283,7 @@ def sellercloud_lookup(skus: list[str]) -> dict[str, dict]:
             "manufacturer": corp.get("ManufacturerName") or (main_row or {}).get("ManufacturerName") or "",
             "brand": corp.get("BrandName") or (main_row or {}).get("BrandName") or "",
             "upc": corp.get("UPC") or (main_row or {}).get("UPC") or "",
+            "sc_mpn": corp.get("ManufacturerSKU") or (main_row or {}).get("ManufacturerSKU") or "",
             "qty_per_case": corp.get("QtyPerCase") or "",
             "main_sku": main_row.get("ProductID") if main_row else "",
             "main_asin": ((main_row or {}).get("ASIN") or "").strip().upper(),
@@ -290,7 +293,57 @@ def sellercloud_lookup(skus: list[str]) -> dict[str, dict]:
 
 
 # --------------------------------------------------------------------------- #
-# 3. Amazon search for items without an FBA ASIN (Offer Analysis run)
+# 3. Pair Library (Pair Manager): confirmed identifier -> ASIN pairs in the app's DB
+# --------------------------------------------------------------------------- #
+
+def _brand_words(*names) -> set[str]:
+    stop = {"inc", "llc", "co", "corp", "corporation", "company", "industries", "the", "medical", "&"}
+    out: set[str] = set()
+    for n in names:
+        out |= {w for w in re.findall(r"[a-z0-9]+", str(n or "").lower()) if w not in stop and len(w) > 1}
+    return out
+
+
+def pair_library_lookup(rows: list[dict]) -> dict[str, list[dict]]:
+    """{CORP SKU: [{asin, amz_pack, brand, by}]} from the Pair Library, checked before any
+    Amazon search. UPC/EAN match first (every barcode form), then MPN. An MPN match only
+    counts when the library brand is empty or shares a word with the SellerCloud
+    brand/manufacturer (short MPNs like "3065" exist at many brands)."""
+    id_map = database.load_pair_library_map()
+    if not id_map:
+        return {}
+    with database._connect() as conn:
+        lib = {r["asin"].upper(): dict(r) for r in conn.execute(
+            "SELECT asin, brand, manufacturer, amz_pack FROM pair_library").fetchall()}
+    out: dict[str, list[dict]] = {}
+    for r in rows:
+        hits: dict[str, str] = {}
+        upc = re.sub(r"\D", "", str(r.get("upc") or ""))
+        if upc:
+            if len(upc) == 11:
+                upc = "0" + upc
+            for f in database._upc_mirror_forms(upc):
+                for t in ("upc", "ean"):
+                    for a in id_map.get((t, f), ()):
+                        hits.setdefault(a, "UPC")
+        want = _brand_words(r.get("brand"), r.get("manufacturer"))
+        for mpn in {str(r.get("mpn") or "").strip().upper(), str(r.get("sc_mpn") or "").strip().upper()}:
+            if not mpn:
+                continue
+            for a in id_map.get(("mpn", mpn), ()):
+                lb = lib.get(a, {})
+                have = _brand_words(lb.get("brand"), lb.get("manufacturer"))
+                if not have or not want or have & want:
+                    hits.setdefault(a, "MPN")
+        if hits:
+            out[r["sku"]] = [{"asin": a, "by": by, "amz_pack": (lib.get(a) or {}).get("amz_pack") or "",
+                              "brand": (lib.get(a) or {}).get("brand") or ""}
+                             for a, by in sorted(hits.items(), key=lambda kv: (kv[1] != "UPC", kv[0]))]
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# 4. Amazon search for items still without an ASIN (Offer Analysis run)
 # --------------------------------------------------------------------------- #
 
 def _search_asins(rows: list[dict], label: str, should_stop=None) -> dict[int, dict]:
@@ -592,14 +645,39 @@ def run_review(day: dt.date | None = None, should_stop=None, progress=None) -> d
         rows.append({
             "sku": it["sku"], "mpn": it["item"], "units": it["units"], "unit_price": it["unit_price"],
             "vendor_title": s.get("vendor_title", ""), "brand": s.get("brand") or s.get("manufacturer"),
-            "upc": s.get("upc", ""), "qty_case": qty_case, "uom": uom,
+            "upc": s.get("upc", ""), "sc_mpn": s.get("sc_mpn", ""),
+            "manufacturer": s.get("manufacturer", ""), "qty_case": qty_case, "uom": uom,
             "main_sku": s.get("main_sku", ""), "fba_sku": fba["sku"] if fba else "",
             "asin": fba["asin"] if fba else "", "sku_qy": fba["qy"] if fba else None,
             "asin_source": "FBA sku" if fba else "",
         })
 
-    # Same CORP SKU twice on the board (two lots) -> search once.
+    # Pair Library (confirmed pairs in the app) before any Amazon search.
     review: list[dict] = []
+    lib_rows = [r for r in rows if not r["asin"]]
+    if lib_rows:
+        step("Pair Library lookup")
+        try:
+            lib = pair_library_lookup(lib_rows)
+        except Exception as exc:  # noqa: BLE001 -- fall through to the Amazon search
+            log.exception("[corp_sku_review] Pair Library lookup failed")
+            summary["pair_library_error"] = str(exc)[:200]
+            lib = {}
+        for r in lib_rows:
+            hits = lib.get(r["sku"])
+            if not hits:
+                continue
+            first = hits[0]
+            r["asin"], r["asin_source"] = first["asin"], f"Pair Library ({first['by']})"
+            r["lib_pack"] = first["amz_pack"]
+            for h in hits[1:]:
+                if any(x["sku"] == r["sku"] and x["asin"] == h["asin"] for x in review):
+                    continue
+                review.append({"sku": r["sku"], "mpn": r["mpn"], "vendor_title": r["vendor_title"],
+                               "asin": h["asin"], "title": "", "confidence": None,
+                               "why": f"also in Pair Library ({h['by']}); used {first['asin']}"})
+
+    # Same CORP SKU twice on the board (two lots) -> search once.
     need = {}
     for r in rows:
         if not r["asin"] and r["sku"] not in need:
@@ -655,9 +733,13 @@ def run_review(day: dt.date | None = None, should_stop=None, progress=None) -> d
             if st is None and _storage_est:
                 st = _storage_est(k.get("height"), k.get("length"), k.get("width"))
             r["storage"] = st
-            r["amz_pack"], r["pack_unsure"] = _amz_pack(
-                k.get("title") or r.get("search_title") or "", r["qty_case"], r.get("sku_qy"),
-                k.get("package_qty"))
+            lib_pack = int(_f(r.get("lib_pack")) or 0)
+            if lib_pack > 0:
+                r["amz_pack"], r["pack_unsure"] = lib_pack, False
+            else:
+                r["amz_pack"], r["pack_unsure"] = _amz_pack(
+                    k.get("title") or r.get("search_title") or "", r["qty_case"], r.get("sku_qy"),
+                    k.get("package_qty"))
 
     # ASIN rows on top (A-Z), the rest after in board order, as done by hand (sort is stable).
     rows.sort(key=lambda r: (not r["asin"], r["asin"] or ""))
@@ -665,6 +747,7 @@ def run_review(day: dt.date | None = None, should_stop=None, progress=None) -> d
     blob = build_workbook(items, rows, keepa, review)
     summary.update({
         "asins_found": len(asins), "from_fba": sum(1 for r in rows if r["asin_source"] == "FBA sku"),
+        "from_pair_library": sum(1 for r in rows if r["asin_source"].startswith("Pair Library")),
         "from_search": sum(1 for r in rows if r["asin_source"].startswith("Amazon")),
         "to_check": len(review), "pack_unsure": sum(1 for r in rows if r.get("pack_unsure")),
         "no_vendor_title": sum(1 for r in rows if not r["vendor_title"]),
@@ -674,60 +757,64 @@ def run_review(day: dt.date | None = None, should_stop=None, progress=None) -> d
 
 
 # --------------------------------------------------------------------------- #
-# Saving + Teams
+# Saving + email
 # --------------------------------------------------------------------------- #
 
-def save_output(filename: str, blob: bytes, job_id: str) -> str | None:
+def save_output(filename: str, blob: bytes, job_id: str) -> None:
+    """Settings > Saved files only. Copying the file to Lalita's CORP folder is done by hand
+    (local folders won't exist once the app moves to Azure)."""
     from services import job_results
     job_results.save(job_id, "xlsx", FEATURE, filename, blob)
-    folder = os.getenv("CORP_REVIEW_OUTPUT_DIR", "").strip()
-    if not folder:
-        return None
-    p = Path(folder)
-    if not p.is_dir():
-        raise RuntimeError(f"CORP_REVIEW_OUTPUT_DIR does not exist: {folder}")
-    target = p / filename
-    target.write_bytes(blob)
-    return str(target)
 
 
-def _teams_url() -> str:
-    return os.getenv("CORP_REVIEW_TEAMS_WEBHOOK_URL", "").strip()
+def _addresses(var: str) -> list[str]:
+    return [a.strip() for a in re.split(r"[,;\s]+", os.getenv(var, "")) if "@" in a]
 
 
-def send_teams(result: dict, path: str | None) -> None:
-    url = _teams_url()
-    if not url:
+def _email_details() -> bool:
+    return os.getenv("CORP_REVIEW_EMAIL_DETAILS", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _esc(v) -> str:
+    import html
+    return html.escape(str(v if v is not None else ""))
+
+
+def send_email(result: dict) -> None:
+    """Email the workbook (as datateamautomations@fordmed.com, services/graph_mail.py) to
+    CORP_REVIEW_EMAIL_TO. While testing that is Dina + Ryan; later Lalita, with
+    CORP_REVIEW_EMAIL_DETAILS=0 so she only gets the greeting + file."""
+    from services import graph_mail
+    to = _addresses("CORP_REVIEW_EMAIL_TO")
+    if not to:
         return
     s = result["summary"]
-    items = result.get("items") or []
-    body: list[dict] = [
-        {"type": "TextBlock", "weight": "Bolder", "size": "Medium", "wrap": True,
-         "text": f"{FEATURE} ({s['date']})"},
-    ]
+    day = dt.date.fromisoformat(s["date"])
+    subject = f"{FEATURE} {day.strftime('%m.%d.%Y')}"
+    parts = ["<p>Hi, Lalita!<br>Sending you weekly corporate sku review</p>"]
     if s.get("empty"):
-        body.append({"type": "TextBlock", "wrap": True,
-                     "text": f"No items in '{_group_title()}' with Disposition = {_disposition()} today. No file made."})
-    else:
-        body.append({"type": "TextBlock", "wrap": True, "text": (
-            f"{s['items']} item(s). ASIN found: {s.get('asins_found', 0)} "
-            f"(FBA sku {s.get('from_fba', 0)}, Amazon search {s.get('from_search', 0)}). "
-            f"To check: {s.get('to_check', 0)} candidate ASIN(s), {s.get('pack_unsure', 0)} amz pack(s).")})
-        facts = [{"title": it["item"], "value": f"{it['sku']} | ${it['unit_price'] or 0:,.2f} | {it['units'] or 0:g}"}
-                 for it in items[:25]]
-        body.append({"type": "FactSet", "facts": facts})
-        body.append({"type": "TextBlock", "wrap": True, "text":
-                     f"File: {path or result['filename'] + ' (Settings > Saved files)'}\n\n"
-                     "Check it, then send to Lalita: \"Hi, Lalita! Sending you weekly corporate sku review\""})
-        for k in ("keepa_error", "eligibility_error", "error"):
-            if s.get(k):
-                body.append({"type": "TextBlock", "wrap": True, "color": "Attention", "text": f"{k}: {s[k]}"})
-    payload = {"attachments": [{"contentType": "application/vnd.microsoft.card.adaptive", "content": {
-        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "type": "AdaptiveCard",
-        "version": "1.2", "body": body}}]}
-    resp = requests.post(url, json=payload, timeout=20)
-    if resp.status_code not in (200, 202):
-        raise RuntimeError(f"Teams webhook {resp.status_code}: {resp.text[:200]}")
+        subject += " - no items"
+        parts = [f"<p>No items in '{_esc(_group_title())}' with Disposition = {_esc(_disposition())} "
+                 f"on the Monday board today. No file made.</p>"]
+    elif _email_details():
+        parts.append("<hr><p style='color:#666'><b>Run details (for checking, remove before forwarding)</b><br>"
+                     f"{s['items']} item(s). ASIN found: {s.get('asins_found', 0)} "
+                     f"(FBA sku {s.get('from_fba', 0)}, Pair Library {s.get('from_pair_library', 0)}, "
+                     f"Amazon search {s.get('from_search', 0)}). To check: {s.get('to_check', 0)} candidate "
+                     f"ASIN(s) on the 'Check ASINs' sheet, {s.get('pack_unsure', 0)} amz pack(s) in yellow.</p>")
+        rows = "".join(f"<tr><td>{_esc(it['item'])}</td><td>{_esc(it['sku'])}</td>"
+                       f"<td>{_esc(it['units'])}</td><td>{_esc(it['unit_price'])}</td></tr>"
+                       for it in result.get("items") or [])
+        parts.append("<table border='1' cellpadding='4' style='border-collapse:collapse;color:#666'>"
+                     "<tr><th>Item</th><th>Our sku</th><th>Units</th><th>Unit Price</th></tr>"
+                     f"{rows}</table>")
+        errs = [f"{k}: {_esc(s[k])}" for k in ("pair_library_error", "keepa_error", "eligibility_error", "error")
+                if s.get(k)]
+        if errs:
+            parts.append("<p style='color:#b00'>" + "<br>".join(errs) + "</p>")
+    graph_mail.send_mail(
+        to=to, cc=_addresses("CORP_REVIEW_EMAIL_CC") or None, subject=subject, body_html="".join(parts),
+        attachments=[(result["filename"], result["blob"])] if result.get("blob") else None)
 
 
 # --------------------------------------------------------------------------- #
@@ -817,21 +904,19 @@ def run_once(trigger: str = "manual", send: bool = True) -> dict:
 
     try:
         result = run_review(day, progress=progress)
-        path = None
         job_id = f"corp-sku-review-{run_id}"
         if result["blob"]:
-            path = save_output(result["filename"], result["blob"], job_id)
-        teams_err = None
-        if send:
-            try:
-                send_teams(result, path)
-            except Exception as exc:  # noqa: BLE001 -- the file is saved; a failed ping is only reported
-                log.exception("[corp_sku_review] Teams ping failed")
-                teams_err = str(exc)[:200]
+            save_output(result["filename"], result["blob"], job_id)
         s = dict(result["summary"])
-        if teams_err:
-            s["teams_error"] = teams_err
-        _log_update(run_id, status="done", phase="done", filename=result["filename"], saved_path=path,
+        if send:
+            progress("sending the email")
+            try:
+                send_email(result)
+                s["emailed_to"] = _addresses("CORP_REVIEW_EMAIL_TO")
+            except Exception as exc:  # noqa: BLE001 -- the file is saved; a failed email is only reported
+                log.exception("[corp_sku_review] email failed")
+                s["email_error"] = str(exc)[:200]
+        _log_update(run_id, status="done", phase="done", filename=result["filename"], saved_path=None,
                     job_id=job_id if result["blob"] else None, summary_json=json.dumps(s, default=str),
                     finished_at=dt.datetime.now(_TZ).isoformat(timespec="seconds"))
     except Exception as exc:
@@ -919,12 +1004,12 @@ def scheduler_status() -> dict:
                       f"{s.get('items', 0)} items, {s.get('asins_found', 0)} ASINs, {s.get('to_check', 0)} to check"))
     else:
         summary = "no runs yet"
-    if not os.getenv("CORP_REVIEW_OUTPUT_DIR", "").strip():
-        summary += " | CORP_REVIEW_OUTPUT_DIR not set (file only in Saved files)"
+    if lr and (lr.get("summary") or {}).get("email_error"):
+        summary += f" | email failed: {lr['summary']['email_error']}"
     if not _monday_token():
         summary += " | MONDAY_API_TOKEN not set (Monday board can't be read; the Azure mirror does not sync it)"
-    if not _teams_url():
-        summary += " | CORP_REVIEW_TEAMS_WEBHOOK_URL not set (no Teams ping)"
+    if not _addresses("CORP_REVIEW_EMAIL_TO"):
+        summary += " | CORP_REVIEW_EMAIL_TO not set (no email; file only in Saved files)"
     return {
         "summary": summary,
         "run_now_url": "/api/corp-sku-review/run",
@@ -936,7 +1021,6 @@ def scheduler_status() -> dict:
         "run_started_at": _current.get("started_at") if _running.is_set() else None,
         "last_corp_run": lr,
         "last_cycle": dict(_last_cycle) or None,
-        "output_dir_set": bool(os.getenv("CORP_REVIEW_OUTPUT_DIR", "").strip()),
-        "teams_set": bool(_teams_url()),
+        "email_to": _addresses("CORP_REVIEW_EMAIL_TO"),
         "monday_source": "api" if _monday_token() else "azure mirror",
     }

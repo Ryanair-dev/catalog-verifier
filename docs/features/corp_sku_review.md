@@ -29,7 +29,13 @@ Due: Mondays by 12:00 PM. The app runs it at **08:00 America/New_York**. If the 
    - main SKU = CORP SKU without the trailing `-C`, only if it exists;
    - FBA SKUs = `<main>(_QY<n>)?-FBA<digits>`, not Disabled; the first one with an ASIN gives
      the ASIN (and `_QY<n>` is a pack hint).
-3. **Amazon search** for items with no FBA ASIN: one Offer Analysis run (`start_analytics_run`,
+3. **Pair Library** (Pair Manager's confirmed pairs, `pair_library` / `pair_library_ids`) for
+   items with no FBA ASIN: SellerCloud UPC first (every barcode form, UPC↔EAN), then the MPN
+   (Monday item and SellerCloud ManufacturerSKU). An MPN hit only counts when the library
+   brand is empty or shares a word with the SellerCloud brand/manufacturer (short MPNs repeat
+   across brands). First hit (UPC before MPN) goes into Analytics, with its library `amz_pack`
+   when set; other hits go to "Check ASINs".
+   **Amazon search** for items still without an ASIN: one Offer Analysis run (`start_analytics_run`,
    UPC + ItemID + Title, medical mode, 2 pages), named "CORP SKU Review MM.DD.YYYY", so it is
    also visible/reviewable in the Offer Analysis tab. Waits up to 40 min. Only the best
    **verified** candidate goes into Analytics. Review candidates (up to 5 per item) go to the
@@ -54,12 +60,13 @@ Due: Mondays by 12:00 PM. The app runs it at **08:00 America/New_York**. If the 
    - `Keepa`: Keepa-export headers, one row per ASIN.
    - `offer`: the Monday list (Item, Our sku, Unit price, Units, Debit Memo Reason).
    - `Check ASINs`: only when there are review candidates.
-7. **Output**: always saved to Settings > Saved files (`job_results`, 14 days) and, when
-   `CORP_REVIEW_OUTPUT_DIR` is set, written there (meant to be the synced
-   `...\Offer Analytics Requests\Lalita\CORP` folder). Then a Teams Adaptive Card to
-   `CORP_REVIEW_TEAMS_WEBHOOK_URL` (a Workflows "post to a chat when a webhook request is
-   received" URL), with counts, the item list, the file location and the message to forward.
-   **Nothing is sent to Lalita automatically**: a person checks the file and forwards it.
+7. **Output**: saved to Settings > Saved files (`job_results`, 14 days) and emailed with
+   `services/graph_mail.py` (from datateamautomations@fordmed.com, `OUTLOOK_*` vars) to
+   `CORP_REVIEW_EMAIL_TO` (+ `_CC`), subject "CORP SKU Review MM.DD.YYYY", body "Hi, Lalita!
+   Sending you weekly corporate sku review", file attached. With `CORP_REVIEW_EMAIL_DETAILS=1`
+   (default) run notes + the item list are added under the greeting. Plan (Ryan): test with
+   Dina + Ryan as recipients, then switch to Lalita with `_DETAILS=0`. No local folder output:
+   the app is meant to move to Azure, so saving into Lalita\CORP is done by hand.
 8. **Run log**: SQLite table `corp_sku_review_runs` (run_date, trigger schedule/manual,
    status running/done/error, phase, file, saved path, job_id, summary_json, error). A
    scheduled run counts as done for the day only when status = done; failures retry every
@@ -70,7 +77,7 @@ Due: Mondays by 12:00 PM. The app runs it at **08:00 America/New_York**. If the 
 | Method | Path | What |
 |---|---|---|
 | GET | `/api/corp-sku-review/status` | scheduler status + last 10 runs |
-| POST | `/api/corp-sku-review/run?send=true` | run now in the background (send=false: no Teams card) |
+| POST | `/api/corp-sku-review/run?send=true` | run now in the background (send=false: no email) |
 | GET | `/api/corp-sku-review/latest/download` | latest workbook |
 
 Settings > Tasks Running shows the scheduler card (with a **Run now** button) and the last runs.
@@ -79,8 +86,8 @@ Settings > Tasks Running shows the scheduler card (with a **Run now** button) an
 
 | Variable | Default | |
 |---|---|---|
-| `CORP_REVIEW_OUTPUT_DIR` | (none) | folder for the .xlsx (Lalita\CORP) |
-| `CORP_REVIEW_TEAMS_WEBHOOK_URL` | (none) | Teams card target |
+| `CORP_REVIEW_EMAIL_TO` / `CORP_REVIEW_EMAIL_CC` | (none) | recipients, comma separated; empty = no email |
+| `CORP_REVIEW_EMAIL_DETAILS` | 1 | 0 = greeting + file only (for Lalita) |
 | `MONDAY_API_TOKEN` | (none) | **needed** to read the board (shared with Match Reports) |
 | `CORP_REVIEW_BOARD_ID` | 7472049249 | board for the API |
 | `CORP_REVIEW_BOARD_NAME` / `CORP_REVIEW_GROUP` / `CORP_REVIEW_DISPOSITION` | see above | board overrides |
@@ -116,3 +123,10 @@ Needs the data sources the app already uses: Azure SQL, Keepa, SP-API.
   hand-made file. Rows without an ASIN now keep board order (as done by hand), not SKU order.
 - API reader tested offline with a mocked response (group by title, paging, Disposition filter,
   board order). Not yet tested against the real Monday API (no token on the developer laptop).
+
+**2026-12-08** — Email instead of Teams, no local folder, Pair Library first (Ryan's review).
+- Ryan: saving into Lalita's folder stays manual (the app will move to Azure, local paths won't
+  exist) → `CORP_REVIEW_OUTPUT_DIR` removed; file only in Saved files.
+- Ryan: email instead of Teams, first to Dina + Ryan, later Lalita → `send_email` via
+  `graph_mail`; `CORP_REVIEW_TEAMS_WEBHOOK_URL` removed.
+- Ryan: look up ASINs in the app's own Pair Library before searching Amazon → step 3.

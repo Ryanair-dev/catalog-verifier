@@ -20,7 +20,7 @@ async def status() -> dict:
 
 @router.post("/corp-sku-review/run")
 async def run_now(send: bool = True) -> dict:
-    """Start a run in the background (same as the Monday one). send=false skips the Teams ping."""
+    """Start a run in the background (same as the Monday one). send=false skips the email."""
     if csr._running.is_set():
         raise HTTPException(status_code=409, detail="A CORP SKU Review is already running.")
     csr.init_schema()
