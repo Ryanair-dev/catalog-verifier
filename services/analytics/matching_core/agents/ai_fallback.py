@@ -33,8 +33,10 @@ class ClaudeFirstAsker:
 
     def __init__(self, claude_model: str, openai_model: str = DEFAULT_OPENAI_SONNET,
                  state: dict | None = None, timeout: float = 60.0, retries: int = 1,
-                 claude_client: Any = "auto", openai_client: Any = "auto") -> None:
+                 claude_client: Any = "auto", openai_client: Any = "auto",
+                 run_id: Any = 0, cost_step: str = "") -> None:
         self.claude_model, self.openai_model, self.timeout = claude_model, openai_model, timeout
+        self.run_id, self.cost_step = run_id, cost_step      # the cost ledger line this asker writes
         self.state = state if state is not None else {"claude_fails": 0, "used_openai": 0, "first_error": ""}
         self.state.setdefault("claude_fails", 0)
         self.state.setdefault("used_openai", 0)
@@ -70,6 +72,7 @@ class ClaudeFirstAsker:
                 r = self.claude.messages.create(model=self.claude_model, max_tokens=max_tokens,
                                                 system=system,
                                                 messages=[{"role": "user", "content": user}])
+                self._cost("anthropic", self.claude_model, r.usage.input_tokens, r.usage.output_tokens)
                 return (r.content[0].text if r.content else "",
                         r.usage.input_tokens, r.usage.output_tokens)
             except Exception as exc:  # noqa: BLE001
@@ -89,5 +92,14 @@ class ClaudeFirstAsker:
                                        timeout=self.timeout)
         self.state["used_openai"] += 1
         u = getattr(r, "usage", None)
-        return (r.choices[0].message.content or "" if r.choices else "",
-                int(getattr(u, "prompt_tokens", 0) or 0), int(getattr(u, "completion_tokens", 0) or 0))
+        t_in = int(getattr(u, "prompt_tokens", 0) or 0)
+        t_out = int(getattr(u, "completion_tokens", 0) or 0)
+        self._cost("openai", self.openai_model, t_in, t_out)
+        return (r.choices[0].message.content or "" if r.choices else "", t_in, t_out)
+
+    def _cost(self, provider: str, model: str, t_in: int, t_out: int) -> None:
+        try:
+            from services.analytics.ai_cost import record
+            record(self.run_id, self.cost_step or "AI step", provider, model, t_in, t_out)
+        except Exception:  # noqa: BLE001 - the ledger must never break a step
+            pass

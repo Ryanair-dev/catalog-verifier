@@ -13,8 +13,9 @@ from .prompts import PROMPT_VERSION
 MAX_IMAGES = 3     # the main image is often a collage or another variant: judge from several
 MAX_WORKERS = 3    # parallel AI calls (the pipeline uses it; the estimate divides by it)
 
-# rough, for the estimate shown before starting: ~1300 tokens per image + the text
-AVG_INPUT_TOKENS, AVG_OUTPUT_TOKENS, AVG_LATENCY_MS = 4300, 60, 1500
+# rough, for the estimate shown before starting: photos are shrunken to <=800px before
+# sending (images.py), ~600 tokens per image + the text
+AVG_INPUT_TOKENS, AVG_OUTPUT_TOKENS, AVG_LATENCY_MS = 2200, 60, 1500
 PRICE = {"input": 0.0008, "output": 0.004}        # Claude Haiku, per 1K tokens
 
 
@@ -52,11 +53,15 @@ def _barcode_confirmed(scores: dict) -> bool:
     return "brand+upc" in reasons or "upc_confirmed" in reasons
 
 
-def _pack_line(scores: dict) -> str:
+def _pack_mult(scores: dict) -> int:
     try:
-        n = int((scores.get("pack") or {}).get("multiplier") or 1)
+        return int((scores.get("pack") or {}).get("multiplier") or 1)
     except (TypeError, ValueError):
-        n = 1
+        return 1
+
+
+def _pack_line(scores: dict) -> str:
+    n = _pack_mult(scores)
     if n > 1:
         return (f"NOTE: this listing is a {n}-pack of the vendor item, so a photo showing {n} of it "
                 "still counts as the same product.")
@@ -125,8 +130,9 @@ def eligible_items(run_id: int) -> list[dict]:
         pack = _pack_line(scores)
         amz_text = _amazon_text(amazon)
         items.append({
-            "row_idx": int(c["row_idx"]), "asin": c["asin"],
+            "row_idx": int(c["row_idx"]), "asin": c["asin"], "run_id": int(run_id),
             "vendor_text": text, "pack_line": pack, "amazon_text": amz_text, "images": images,
+            "pack_mult": _pack_mult(scores),
             "barcode_confirmed": barcode_ok,
             # the flag is part of the key: it changes the question, so it must change the cache slot
             "cache_key": hashlib.sha1("|".join(

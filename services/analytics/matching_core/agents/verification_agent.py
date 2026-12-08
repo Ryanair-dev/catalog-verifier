@@ -113,7 +113,8 @@ def _rule_of(result: MatchResult) -> str:
 class ApprovalAuditor:
     def __init__(self, asker: Any = None):
         # ClaudeFirstAsker: Claude, with OpenAI behind it (2026-12-03)
-        self.asker = asker or ClaudeFirstAsker(MODEL, timeout=30.0, retries=3)
+        self.asker = asker or ClaudeFirstAsker(MODEL, timeout=30.0, retries=3,
+                                               cost_step="LLM approval verifier")
 
     def audit(
         self, offer: Offer, candidate: Candidate, result: MatchResult,
@@ -174,7 +175,9 @@ def apply_audit(result: MatchResult, audit: AuditResult) -> MatchResult:
     )
 
 
-def create_approval_auditor() -> ApprovalAuditor:
+def create_approval_auditor(run_id: Any = 0) -> ApprovalAuditor:
     if not have_any_key():
         raise RuntimeError("ANTHROPIC_API_KEY or OPENAI_API_KEY is required to use the approval verifier")
-    return ApprovalAuditor()
+    auditor = ApprovalAuditor()
+    auditor.asker.run_id = run_id
+    return auditor

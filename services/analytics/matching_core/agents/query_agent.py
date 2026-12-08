@@ -309,10 +309,11 @@ class QueryAgent:
         return candidates, stats
 
 
-def create_query_agent(api: Any) -> QueryAgent:
+def create_query_agent(api: Any, run_id: Any = 0) -> QueryAgent:
     if not have_any_key():
         raise RuntimeError("ANTHROPIC_API_KEY or OPENAI_API_KEY is required to use the query agent")
-    return QueryAgent(ClaudeFirstAsker(MODEL, timeout=30.0, retries=3), api)
+    return QueryAgent(ClaudeFirstAsker(MODEL, timeout=30.0, retries=3,
+                                       run_id=run_id, cost_step="LLM search (query agent)"), api)
 
 
 def create_title_reader() -> QueryAgent:

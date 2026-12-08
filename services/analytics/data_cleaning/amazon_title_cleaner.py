@@ -114,16 +114,21 @@ def _clean_batch_openai(client, titles: list[str], run_id: int | None = None) ->
         _record_batch_usage(run_id, titles,
                             int(getattr(usage, "prompt_tokens", 0) or 0),
                             int(getattr(usage, "completion_tokens", 0) or 0),
-                            OPENAI_PRICE_INPUT_PER_MILLION, OPENAI_PRICE_OUTPUT_PER_MILLION)
+                            OPENAI_PRICE_INPUT_PER_MILLION, OPENAI_PRICE_OUTPUT_PER_MILLION,
+                            model=OPENAI_MODEL)
     raw = response.choices[0].message.content or "" if response.choices else ""
     return _parse_cleaned(raw, len(titles))
 
 
 def _record_batch_usage(run_id: int, titles: list[str], tokens_in: int, tokens_out: int,
                         price_in: float = PRICE_INPUT_PER_MILLION,
-                        price_out: float = PRICE_OUTPUT_PER_MILLION) -> None:
+                        price_out: float = PRICE_OUTPUT_PER_MILLION,
+                        model: str = MODEL) -> None:
     from services import database
+    from services.analytics import ai_cost
 
+    ai_cost.record(run_id, "Amazon title cleanup",
+                   "openai" if model.startswith("gpt") else "anthropic", model, tokens_in, tokens_out)
     cost = (tokens_in * price_in + tokens_out * price_out) / 1_000_000
     with database._LOCK, database._connect() as conn:
         conn.execute("""

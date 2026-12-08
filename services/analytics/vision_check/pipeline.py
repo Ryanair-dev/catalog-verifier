@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from services import database
 from services.analytics.ai_check import PermanentAIError
 
-from . import ai_calls, cache
+from . import ai_calls, cache, images
 from .items import MAX_WORKERS, eligible_items
 
 log = logging.getLogger(__name__)
@@ -96,6 +96,7 @@ def _pipeline(run_id: int) -> None:
             _set_status(run_id, "Error: no AI API key set (ANTHROPIC_API_KEY or OPENAI_API_KEY)", 0, 0)
             return
         _set_status(run_id, "Running", 0, total)
+        images.clear_memory()               # fresh per check: photos download at most once within it
         with _RUNNING_LOCK:
             stop_ev = _STOP_EVENTS.get(run_id) or threading.Event()
 

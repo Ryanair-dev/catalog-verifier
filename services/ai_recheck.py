@@ -182,6 +182,15 @@ def _is_anthropic(client: Any) -> bool:
     return client is not None and hasattr(client, "messages") and not hasattr(client, "chat")
 
 
+def _cost(provider: str, model: str, t_in, t_out) -> None:
+    """Scans' rechecks have no analytics run: they land in the monthly total under run 0."""
+    try:
+        from services.analytics.ai_cost import record
+        record(0, "AI recheck (scans)", provider, model, int(t_in or 0), int(t_out or 0))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def recheck_row(row: dict, amz: dict | None, client: Any, model: str) -> dict:
     """Call AI once for a single row. Returns a structured dict — never raises."""
     if _is_anthropic(client):
@@ -203,6 +212,7 @@ def _recheck_claude(row: dict, amz: dict | None, client: Any, model: str) -> dic
         parsed = _extract_json(raw)
         in_t   = getattr(resp.usage, "input_tokens",  AVG_INPUT_TOKENS)
         out_t  = getattr(resp.usage, "output_tokens", AVG_OUTPUT_TOKENS)
+        _cost("anthropic", model, in_t, out_t)
     except Exception as exc:
         return {
             "ok": False, "error": str(exc),
@@ -241,6 +251,7 @@ def _recheck_openai(row: dict, amz: dict | None, client: Any, model: str) -> dic
         usage  = getattr(resp, "usage", None)
         in_t   = getattr(usage, "prompt_tokens",     AVG_INPUT_TOKENS)  if usage else AVG_INPUT_TOKENS
         out_t  = getattr(usage, "completion_tokens", AVG_OUTPUT_TOKENS) if usage else AVG_OUTPUT_TOKENS
+        _cost("openai", model, in_t, out_t)
     except Exception as exc:
         return {
             "ok": False, "error": str(exc),

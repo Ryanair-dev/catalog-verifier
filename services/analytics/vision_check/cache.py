@@ -11,12 +11,10 @@ from __future__ import annotations
 import hashlib
 import logging
 
+from . import images
 from .ai_calls import CLAUDE_MODEL
 
 log = logging.getLogger(__name__)
-
-_DOWNLOAD_TIMEOUT = 10
-_MAX_IMAGE_BYTES = 8 * 1024 * 1024
 
 
 # --------------------------------------------------------------------------- #
@@ -44,29 +42,9 @@ def fingerprint_key(item: dict) -> str:
     Each photo's fingerprint is the SHA-256 of its bytes; when a download fails, the SHA-256 of
     the URL stands in (still a valid identity — the link names the photo). The item's cache_key
     already hashes the model and every text the AI sees, so it is the question half of the key."""
-    fps = []
-    for u in item["images"]:
-        fps.append(_fingerprint_one(u))
+    fps = [images.fingerprint(u) for u in item["images"]]
     joined = "|".join(fps) + "||" + item["cache_key"]
     return hashlib.sha256(joined.encode()).hexdigest()
-
-
-def _fingerprint_one(url: str) -> str:
-    try:
-        import requests
-        resp = requests.get(url, timeout=_DOWNLOAD_TIMEOUT, stream=True)
-        resp.raise_for_status()
-        h = hashlib.sha256()
-        read = 0
-        for chunk in resp.iter_content(chunk_size=65536):
-            read += len(chunk)
-            if read > _MAX_IMAGE_BYTES:
-                raise ValueError("image larger than the fingerprint cap")
-            h.update(chunk)
-        return h.hexdigest()
-    except Exception as exc:  # noqa: BLE001
-        log.debug("[vision] fingerprint download failed for %s: %s", url, exc)
-        return hashlib.sha256(("url:" + url).encode()).hexdigest()
 
 
 def _fp_get(conn, fp_key: str):

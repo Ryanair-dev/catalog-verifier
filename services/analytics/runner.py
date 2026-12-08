@@ -745,7 +745,7 @@ def _audit_run_approvals(
 
     if not pending:
         return 0
-    auditor = create_approval_auditor()
+    auditor = create_approval_auditor(run_id)       # the cost ledger ties its calls to this run
     audited = 0
     if progress_cb:
         progress_cb(0, len(pending))
@@ -2487,7 +2487,7 @@ def _run_query_agent_fallback(
     fallback_rows = [row for row in source_rows if not candidates_by_row.get(row.row_idx)]
     if not fallback_rows:
         return {}, set()
-    agent = create_query_agent(get_catalog_api(marketplace))
+    agent = create_query_agent(get_catalog_api(marketplace), run_id=run_id)
     comparison_titles: dict[int, str] = {}
     processed_rows: set[int] = set()
     for row in fallback_rows:

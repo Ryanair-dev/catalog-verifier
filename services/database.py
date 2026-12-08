@@ -344,6 +344,20 @@ def init_db() -> None:
             " created_at TEXT DEFAULT CURRENT_TIMESTAMP,"
             " PRIMARY KEY (asin, prompt_hash))"
         )
+        # one ledger for what the AI actually cost, every step and provider (ai_cost.py, 2026-12-08)
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS ai_cost ("
+            " id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER, step TEXT, provider TEXT,"
+            " model TEXT, tokens_in INTEGER, tokens_out INTEGER, cost_usd REAL,"
+            " created_at TEXT DEFAULT CURRENT_TIMESTAMP)"
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_cost_run ON ai_cost (run_id)")
+        # a photo link's fingerprint, so a known photo is never re-downloaded (vision_check/images.py)
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS vision_url_fp ("
+            " url_hash TEXT PRIMARY KEY, fingerprint TEXT,"
+            " created_at TEXT DEFAULT CURRENT_TIMESTAMP)"
+        )
         # the photo-fingerprint cache: the same photos + the same question answered once,
         # whatever ASIN they hang on (vision_check/cache.py, 2026-12-04)
         conn.execute(

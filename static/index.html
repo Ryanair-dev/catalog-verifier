@@ -772,7 +772,9 @@
           <div class="card">
             <div class="card-body">
               <div class="flex items-center justify-between mb-3">
-                <div class="font-semibold" style="color: var(--purple-800)">Past Analytics Runs</div>
+                <div class="font-semibold" style="color: var(--purple-800)">Past Analytics Runs
+                  <span id="analytics-month-cost" class="text-xs" style="font-weight:400;color:#6b7480;margin-left:8px;"></span>
+                </div>
                 <button id="analytics-refresh-runs" class="btn btn-secondary text-xs">Refresh</button>
               </div>
               <div id="analytics-runs-body" class="text-sm">
@@ -1007,7 +1009,9 @@
             </div>
           </div>
           <!-- AI tool outcomes as one row of small pills, not stacked banners (03.12) -->
+          <div id="analytics-run-ai-cost-table" class="hidden" style="margin:6px 0;"></div>
           <div id="analytics-run-ai-pills" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <span id="analytics-run-ai-cost" class="hidden" style="padding:2px 8px;font-size:0.72rem;border-radius:999px;background:#f1f5f9;border:1px solid #e2e8f0;color:#334155;"></span>
             <div id="analytics-run-image-check-result" class="hidden" style="margin:0;padding:3px 10px;border-radius:999px;font-size:0.76rem;display:inline-block;background:#f0fdf4;border:1px solid #bbf7d0;color:#166534;"></div>
             <div id="analytics-run-ai-check-result" class="hidden" style="margin:0;padding:3px 10px;border-radius:999px;font-size:0.76rem;display:inline-block;background:#fffbeb;border:1px solid #fde68a;color:#92400e;"></div>
             <div id="analytics-run-post-ai-result" class="hidden" style="margin:0;padding:3px 10px;border-radius:999px;font-size:0.76rem;display:inline-block;background:#f5f3ff;border:1px solid #ddd6fe;color:#5b21b6;"></div>
@@ -1043,7 +1047,7 @@
                     <svg class="si" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
                     <input id="analytics-run-search" type="text" class="input text-sm w-full" placeholder="Search title, keyword, brand, ASIN, UPC…" />
                   </div>
-                  <button id="analytics-run-image-filter" class="btn btn-secondary text-xs" style="white-space:nowrap; flex-shrink:0;" title="Show only the pairs the AI image check has answered (✓ img / ⚑ Images differ / image?). Click again to show everything.">Img checked only</button>
+                  <button id="analytics-run-image-filter" class="btn btn-secondary text-xs" style="white-space:nowrap; flex-shrink:0;" title="Click to cycle: everything → only pairs the image check answered → only problem rows (⚑ Images differ / image?).">Img filter</button>
                   <div class="flex items-center gap-2" style="flex-shrink:0; border-left:1px solid #e2e8f0; padding-left:10px;">
                     <span class="text-xs" style="color:#64748b; white-space:nowrap;">BSR</span>
                     <input id="analytics-run-rank-min" type="number" min="0" step="10000" class="input text-xs" style="width:80px;" placeholder="Min" />
@@ -3334,7 +3338,7 @@
   <!-- Each script exactly once: a second app.js / create_po.js tag runs the whole app twice
        (two click handlers per button, e.g. two runs created per "Start run"). -->
   <script src="https://unpkg.com/@lottiefiles/lottie-player@2.0.8/dist/lottie-player.js"></script>
-  <script src="/static/app.js?v=93"></script>
+  <script src="/static/app.js?v=96"></script>
   <script src="/static/families.js?v=10"></script>
   <script src="/static/create_po.js?v=28"></script>
 </body>

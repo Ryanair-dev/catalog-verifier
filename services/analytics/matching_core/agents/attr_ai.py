@@ -120,11 +120,12 @@ def _reset_fallback() -> None:
     _fallback_state.update(claude_fails=0, used_openai=0, first_error="")
 
 
-def _Asker():
+def _Asker(run_id: Any = 0, cost_step: str = "AI title reader"):
     """This module's asker: the shared Claude-first / OpenAI-fallback one, writing into this module's
     _fallback_state so enrich_run() can report what happened (agents/ai_fallback.py)."""
     from services.analytics.matching_core.agents.ai_fallback import ClaudeFirstAsker
-    return ClaudeFirstAsker(MODEL, OPENAI_MODEL, state=_fallback_state, timeout=90.0, retries=3)
+    return ClaudeFirstAsker(MODEL, OPENAI_MODEL, state=_fallback_state, timeout=90.0, retries=3,
+                            run_id=run_id, cost_step=cost_step)
 
 
 def cost_usd(tokens_in: int, tokens_out: int) -> float:
@@ -733,7 +734,7 @@ def suggest_color_names(run_id: Any) -> dict:
             else:
                 to_ask.append((name, title))
         if to_ask:
-            asker = _Asker()
+            asker = _Asker(run_id, "AI color check")
             for i in range(0, len(to_ask), COLOR_BATCH):
                 batch = to_ask[i:i + COLOR_BATCH]
                 lines = [f'id {n} | color name: {name} | product: {title[:120]}' for n, (name, title) in enumerate(batch)]
@@ -929,7 +930,7 @@ def audit_run(run_id: Any, sample: int = 50, out: str | None = None, seed: int =
                 it["key"] = key
                 to_ask.append(it)
         if to_ask:
-            asker = _Asker()
+            asker = _Asker(run_id, "AI extraction audit")
             for i in range(0, len(to_ask), AUDIT_BATCH):
                 batch = to_ask[i:i + AUDIT_BATCH]
                 lines = [f"id {n}\ntext: {it['text']}\nextracted: {it['extracted']}" for n, it in enumerate(batch)]

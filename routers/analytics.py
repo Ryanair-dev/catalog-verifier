@@ -270,7 +270,8 @@ def get_run_detail(
               (or whose rank is unknown/null). Pass 0 to disable.
     ai_verdict: when set (approve|reject|uncertain), filter candidates by
                 ai_verdict and return ai_filtered_count in the response.
-    image_verdict: when set, only candidates the AI image check answered:
+    image_verdict: when set, only candidates the AI image check answered
+      ("problems": only 'different' and 'cant_tell' rows):
                 "checked" = any answer, or one of same|different|cant_tell|no_image|error.
     search: when set, filter candidates server-side by ASIN (exact, case-insensitive)
             or by partial match against the amazon title stored in data_json.
@@ -361,6 +362,7 @@ def get_run_detail(
             _run_rank_clause += f" AND sales_rank IS NOT NULL AND sales_rank >= {_run_min_r}"
         ai_clause     = "AND ai_verdict=?" if ai_verdict else ""
         image_clause  = ("AND image_verdict IS NOT NULL" if image_verdict == "checked"
+                         else "AND image_verdict IN ('different','cant_tell')" if image_verdict == "problems"
                          else "AND image_verdict=?" if image_verdict else "")
         # Server-side search: exact ASIN match first; otherwise title LIKE.
         # The amazon title lives inside data_json — use json_extract so we
@@ -385,7 +387,7 @@ def get_run_detail(
                 p.append(int(max_rank))
             if ai_verdict:
                 p.append(str(ai_verdict))
-            if image_verdict and image_verdict != "checked":
+            if image_verdict and image_verdict not in ("checked", "problems"):
                 p.append(str(image_verdict))
             if search:
                 p.append(search)                        # exact ASIN match
@@ -747,6 +749,8 @@ def get_run_detail(
         try:                                   # sub-brands this run learned or used (brand_families.py)
             from services.analytics.brand_families import pairs_for_run
             resp["learned_brands"] = pairs_for_run(run_id)
+            from services.analytics.ai_cost import run_costs
+            resp["ai_cost"] = run_costs(run_id)
         except Exception:  # noqa: BLE001
             log.exception("Could not list learned sub-brands for run %s", run_id)
             resp["learned_brands"] = []
@@ -1424,6 +1428,13 @@ def stop_eligibility_endpoint(run_id: int) -> dict[str, Any]:
 
 
 # ── Learned sub-brands (Hygea -> PDI ...) ─────────────────────────────────────
+@router.get("/ai_cost/month")
+def ai_cost_month() -> dict[str, Any]:
+    """This calendar month's real AI spend across all runs: {"total": $, "openai": $}."""
+    from services.analytics.ai_cost import month_costs
+    return month_costs()
+
+
 @router.post("/brand_families/add")
 def add_brand_family(body: dict = Body(...)) -> dict[str, Any]:
     """Body: {"sub_brand": "JOBST", "parent_brand": "Essity"}.  A pair the person adds by hand;

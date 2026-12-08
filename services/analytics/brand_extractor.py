@@ -370,7 +370,12 @@ def _extract(run_id: Any, kind: str, entries: list[dict], progress_cb=None,
 
             done = 0
             with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+                from services.analytics import ai_cost
                 for batch, answers, t_in, t_out, error, model_used in pool.map(run, batches):
+                    if answers is not None and (t_in or t_out):
+                        ai_cost.record(run_id, "AI reads vendor titles",
+                                       "openai" if str(model_used).startswith("gpt") else "anthropic",
+                                       model_used, t_in, t_out)
                     usage["calls"] += 1
                     usage["tokens_in"] += t_in
                     usage["tokens_out"] += t_out

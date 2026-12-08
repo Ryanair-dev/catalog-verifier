@@ -4347,6 +4347,14 @@
       const rows = await r.json();
       state.analyticsRunsList.rows = Array.isArray(rows) ? rows : [];
       _renderAnalyticsRunsPage();
+      // the month's real AI spend, next to the list title (the budget question's number)
+      fetch("/api/analytics/ai_cost/month").then((r) => r.ok ? r.json() : null).then((m) => {
+        const el = $("#analytics-month-cost");
+        if (!el || !m) return;
+        el.textContent = m.total
+          ? `AI spend this month: $${m.total.toFixed(2)}` + (m.openai ? ` (OpenAI $${m.openai.toFixed(2)})` : "")
+          : "";
+      }).catch(() => {});
 
       // Keep polling while any run is active, regardless of which page of
       // the list is currently shown.
@@ -5127,10 +5135,46 @@
 
     _renderPostAi(run, j);
     _renderLearnedBrands(j);
+    _renderAiCost(j);
     // the AI tools row above the results: shown only when one of its buttons is visible
     const aiBar = $("#analytics-run-ai-toolbar");
     if (aiBar) aiBar.classList.toggle("hidden",
       ![...aiBar.querySelectorAll("button")].some(b => !b.classList.contains("hidden")));
+  }
+
+  // ---- What the AI actually cost this run (services/analytics/ai_cost.py) -----------------------------
+  function _renderAiCost(j) {
+    const pill = $("#analytics-run-ai-cost");
+    const box = $("#analytics-run-ai-cost-table");
+    const c = j.ai_cost || {};
+    const total = Number(c.total || 0);
+    if (pill) {
+      pill.classList.toggle("hidden", !total);
+      if (total) pill.textContent = `AI cost: $${total.toFixed(2)}` + (c.openai ? ` (OpenAI $${Number(c.openai).toFixed(2)})` : "");
+    }
+    if (!box) return;
+    box.classList.toggle("hidden", !total);
+    if (!total) return;
+    const td = 'style="padding:2px 10px 2px 0;"';
+    const num = 'style="padding:2px 10px 2px 0;text-align:right;font-variant-numeric:tabular-nums;"';
+    box.innerHTML =
+      `<table style="font-size:0.74rem;color:#334155;border-collapse:collapse;">
+        <thead><tr style="color:#64748b;text-align:left;">
+          <th ${td}>AI step</th><th ${td}>Provider</th><th ${num}>Calls</th><th ${num}>Tokens in</th><th ${num}>Tokens out</th><th ${num}>Cost</th>
+        </tr></thead><tbody>` +
+      (c.steps || []).map((s) => `<tr>
+          <td ${td}>${escapeHtml(s.step)}</td>
+          <td ${td}>${escapeHtml(s.provider)}</td>
+          <td ${num}>${s.calls}</td>
+          <td ${num}>${Number(s.tokens_in).toLocaleString()}</td>
+          <td ${num}>${Number(s.tokens_out).toLocaleString()}</td>
+          <td ${num}>$${Number(s.cost).toFixed(3)}</td>
+        </tr>`).join("") +
+      `<tr style="font-weight:700;border-top:1px solid #e2e8f0;">
+          <td ${td}>Total</td><td ${td}>${c.openai ? "OpenAI $" + Number(c.openai).toFixed(2) + " of it" : ""}</td>
+          <td ${num}></td><td ${num}></td><td ${num}></td>
+          <td ${num}>$${total.toFixed(2)}</td>
+        </tr></tbody></table>`;
   }
 
   // ---- Sub-brands learned from Amazon (services/analytics/brand_families.py) --------------------------
@@ -5401,10 +5445,16 @@
   });
 
   $("#analytics-run-image-filter")?.addEventListener("click", async () => {
-    const on = !(state.analyticsRun.imageFilter);
-    state.analyticsRun.imageFilter = on;
+    // cycles: everything -> only checked rows -> only problem rows (Images differ / image?)
+    const next = { "": "checked", "checked": "problems", "problems": "" };
+    const mode = next[state.analyticsRun.imageFilter || ""];
+    state.analyticsRun.imageFilter = mode;
     const b = $("#analytics-run-image-filter");
-    if (b) { b.style.background = on ? "#dcfce7" : ""; b.style.borderColor = on ? "#86efac" : ""; }
+    if (b) {
+      b.textContent = mode === "checked" ? "Img: checked" : mode === "problems" ? "Img: problems" : "Img filter";
+      b.style.background = mode === "checked" ? "#dcfce7" : mode === "problems" ? "#fee2e2" : "";
+      b.style.borderColor = mode === "checked" ? "#86efac" : mode === "problems" ? "#fca5a5" : "";
+    }
     state.analyticsRun.tabPageData = {};        // every tab refetches with / without the filter
     state.analyticsRun.page = 1;
     await _fetchVerdictPage(state.analyticsRun.tab || "All", 1);
@@ -5639,7 +5689,7 @@
       let url = `/api/analytics/runs/${id}?limit=${pageSize}&offset=${offset}`;
       if (verdict) url += `&verdict=${encodeURIComponent(verdict)}`;
       if (searchQ) url += `&search=${encodeURIComponent(searchQ)}`;
-      if (state.analyticsRun.imageFilter) url += `&image_verdict=checked`;
+      if (state.analyticsRun.imageFilter) url += `&image_verdict=${state.analyticsRun.imageFilter}`;
       const j = await api(url);
       if (!state.analyticsRun.tabPageData) state.analyticsRun.tabPageData = {};
       state.analyticsRun.tabPageData[tab] = {

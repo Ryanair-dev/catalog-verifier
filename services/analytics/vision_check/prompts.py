@@ -6,7 +6,7 @@ or what the verifiers who compare photos by hand told us.
 from __future__ import annotations
 
 # bump on every prompt change: it is part of the cache key, so old verdicts never outlive the prompt
-PROMPT_VERSION = "2026-12-07b"
+PROMPT_VERSION = "2026-12-08a"
 
 VISION_SYSTEM = (
     "You audit product photos for a catalog-matching tool. You get ONE vendor item (text), the Amazon "
@@ -47,8 +47,29 @@ VISION_SYSTEM = (
     "several sizes in the description is the family's size range, never a contradiction - judge size "
     "from the titles.\n"
     "Respond ONLY with raw JSON (no markdown): "
-    '{"verdict":"same|different|cant_tell","reason":"<20 words"}'
+    '{"verdict":"same|different|cant_tell","complaint":"...","reason":"<20 words"}. '
+    "complaint = the ONE main problem your verdict rests on: unit_count (photos show a different "
+    "number of units than expected), product_type (another form: spray vs gel vs roll-on...), "
+    "variant (another named version, scent, flavor, color or size), brand (another brand), "
+    "label_text (a printed number or name contradicts), listing_text (photos do not match the "
+    "listing's own title/description), photos_disagree (the photos show two different products), "
+    "bad_photos (nothing readable), or none (verdict is same)."
 )
+
+COMPLAINTS = ("none", "unit_count", "product_type", "variant", "brand",
+              "label_text", "listing_text", "photos_disagree", "bad_photos")
+
+
+def apply_code_rules(item: dict, verdict: str, complaint: str, reason: str) -> tuple[str, str]:
+    """The AI is the witness, this code is the judge: complaints the rulebook already explains
+    are overruled HERE, so a model ignoring a written rule cannot flag anyway (08.12: Haiku
+    flagged 'claims 24 bags; photos show single bag' despite the pack rule in the prompt).
+
+    Rule 1: a unit-count complaint on a listing whose pack note explains the count is the pack,
+    not a mismatch - the single-unit product shot is how multipacks are photographed."""
+    if verdict == "different" and complaint == "unit_count" and int(item.get("pack_mult") or 1) > 1:
+        return "same", f"count explained by the pack note (x{item['pack_mult']}); the AI saw: {reason}"[:200]
+    return verdict, reason
 
 
 def user_text(item: dict) -> str:
