@@ -33,6 +33,11 @@ def main() -> None:
     ap.add_argument("--answers-upc", default="UPC")
     ap.add_argument("--answers-asin", default="ASIN")
     ap.add_argument("--skip", default="", help="comma-separated ASINs to leave out (labels in doubt)")
+    ap.add_argument("--mode", default=None, choices=["cpg", "medical"],
+                    help="stamp every added row with its vetting mode (the eval honors it per row)")
+    ap.add_argument("--matches-only", action="store_true",
+                    help="add ONLY the human-confirmed pairs; run candidates absent from the answer "
+                         "sheet are NOT labeled non-matches (an expert's list may not be complete)")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
@@ -40,9 +45,28 @@ def main() -> None:
     wb = load_workbook(args.answers, read_only=True, data_only=True)
     ws = wb[args.answers_sheet] if args.answers_sheet in wb.sheetnames else wb.worksheets[0]
     rows = [r for r in ws.iter_rows(values_only=True) if any(c not in (None, "") for c in r)]
-    ix = {str(h or "").strip(): i for i, h in enumerate(rows[0])}
-    good = {(digits(r[ix[args.answers_upc]]), str(r[ix[args.answers_asin]]).strip())
-            for r in rows[1:] if r[ix[args.answers_asin]]}
+
+    def norm(h) -> str:
+        return re.sub(r"\s+", " ", str(h or "")).strip().lower()
+
+    # the header row is not always row 1 (the Cencora sheet has a title row above it):
+    # find the first row in the first 10 that carries the ASIN column
+    iu = ia = header_at = None
+    for n, row in enumerate(rows[:10]):
+        cols = [norm(h) for h in row]
+        a = next((i for i, h in enumerate(cols) if h == norm(args.answers_asin)
+                  or h.startswith("asin")), None)
+        u = next((i for i, h in enumerate(cols) if norm(args.answers_upc) in h
+                  or any(w in h for w in ("upc", "ean", "gtin"))), None)
+        if a is not None and u is not None:
+            ia, iu, header_at = a, u, n
+            break
+    if header_at is None:
+        sys.exit(f"{args.answers.name}: no row in the first 10 has both an ASIN and a UPC/EAN column. "
+                 f"First row seen: {[str(h or '')[:20] for h in rows[0]]}")
+    good = {(digits(r[iu]), str(r[ia]).strip())
+            for r in rows[header_at + 1:]
+            if ia < len(r) and r[ia] and re.fullmatch(r"B[0-9A-Z]{9}", str(r[ia]).strip())}
     covered_upcs = {u for u, _ in good}
     skip = {a.strip() for a in args.skip.split(",") if a.strip()}
 
@@ -65,6 +89,10 @@ def main() -> None:
         if pair_key in added or (upc or s.get("itemid"), c["asin"]) in seen:
             counts["dup"] += 1
             continue
+        is_confirmed = pair_key in good
+        if args.matches_only and not is_confirmed:
+            counts["uncovered"] += 1
+            continue
         added.add(pair_key)
         am = c["data"]["amazon"]
         attrs = {k: (am[k] if isinstance(am[k], list) else [str(am[k])])
@@ -78,6 +106,7 @@ def main() -> None:
                           "title": am.get("title") or "", "brand": am.get("brand") or "",
                           "attributes": attrs},
             "is_match": is_match,
+            **({"mode": args.mode} if args.mode else {}),
             "_source": args.source,
             "_confidence_in_label": "answer_sheet",
             "_found_via": "run",

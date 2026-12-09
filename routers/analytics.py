@@ -1436,6 +1436,13 @@ def ai_cost_month() -> dict[str, Any]:
     return month_costs()
 
 
+@router.get("/ai_cost/report")
+def ai_cost_report() -> dict[str, Any]:
+    """The Reports tab's AI-cost dashboard: months, steps (this month), runs, days."""
+    from services.analytics.ai_cost import report
+    return report()
+
+
 @router.post("/brand_families/add")
 def add_brand_family(body: dict = Body(...)) -> dict[str, Any]:
     """Body: {"sub_brand": "JOBST", "parent_brand": "Essity"}.  A pair the person adds by hand;
