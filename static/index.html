@@ -11,10 +11,10 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
 
-  <link rel="stylesheet" href="/static/styles.css?v=21" />
+  <link rel="stylesheet" href="/static/styles.css?v=22" />
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/create_po.css?v=10" />
-  <link rel="stylesheet" href="/static/dark.css?v=2" />
+  <link rel="stylesheet" href="/static/dark.css?v=3" />
   <script>
     // App-wide theme (Settings > Appearance), applied before first paint so there is no light flash.
     try { if (localStorage.getItem("cv-theme") === "dark") document.documentElement.setAttribute("data-theme", "dark"); } catch (e) {}
@@ -84,7 +84,7 @@
       </div>
 
       <div class="section-label">Toolbox</div>
-      <div class="nav-item" id="open-tools-btn">
+      <div class="nav-item" data-view="tools">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
         Toolbox
       </div>
@@ -1322,7 +1322,593 @@
 
       <!-- ===== View: Quick Search ===== -->
       <!-- view-quick-search removed — Quick Search is now a Toolbox sub-tab (#tools-tab-quicksearch) -->
-      <!-- view-tools removed — Tools is now a sidebar panel (#tools-panel) -->
+      <!-- ===== View: Toolbox — full page (was the #tools-panel slide-in until 2026-12-09) ===== -->
+      <div id="view-tools" class="hidden">
+        <header class="view-header">
+          <div>
+            <h1 class="view-title">Toolbox</h1>
+            <p class="view-subtitle">ASIN, PO, brand and MPN checks, quick search, seller and competitor analysis.</p>
+          </div>
+        </header>
+
+        <!-- Toolbox sub-tabs -->
+        <div class="lib-type-tabs tools-tab-bar" role="tablist" style="padding-left:24px;padding-right:24px;">
+          <button class="lib-type-tab active" data-tools-tab="asin" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2 4 5v6c0 5 3.5 9 8 11 4.5-2 8-6 8-11V5z"/><path d="m9 12 2 2 4-4"/></svg>
+            ASIN Check
+          </button>
+          <button class="lib-type-tab" data-tools-tab="po" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="13" y2="17"/></svg>
+            PO Analytics
+          </button>
+          <button class="lib-type-tab" data-tools-tab="brand" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L3 13V3h10l7.59 7.59a2 2 0 0 1 0 2.82z"/><circle cx="7.5" cy="7.5" r="1.3"/></svg>
+            Brand Check
+          </button>
+          <button class="lib-type-tab" data-tools-tab="mpn" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 5v14M7 5v14M10 5v14M14 5v14M17 5v14M21 5v14"/></svg>
+            MPN Check
+          </button>
+          <button class="lib-type-tab" data-tools-tab="quicksearch" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            Quick Search
+          </button>
+          <button class="lib-type-tab" data-tools-tab="seller" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="7" r="4"/><path d="M5.5 21a6.5 6.5 0 0 1 13 0"/></svg>
+            Seller Analytics
+          </button>
+          <button class="lib-type-tab" data-tools-tab="competitor" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><rect x="7" y="12" width="3" height="6"/><rect x="12" y="8" width="3" height="10"/><rect x="17" y="5" width="3" height="13"/></svg>
+            Competitor Analysis
+          </button>
+        </div>
+
+        <div class="tools-page-body">
+
+        <div id="tools-tab-asin" class="tools-pane tools-pane-card" style="display:flex;flex-direction:column;gap:16px;">
+
+          <!-- ASIN input -->
+          <div>
+            <label class="abbr-label" style="display:block;margin-bottom:6px;">ASINs</label>
+            <textarea id="tools-asin-input" rows="7"
+              placeholder="B09XYZ1234&#10;B08ABC5678&#10;B07DEF9012&#10;…&#10;One per line, or comma/space-separated. Up to 5,000."
+              style="width:100%;box-sizing:border-box;resize:vertical;font-family:monospace;font-size:12px;padding:10px 12px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;line-height:1.5;"></textarea>
+            <div id="tools-asin-count" style="font-size:12px;color:#94a3b8;margin-top:4px;"></div>
+          </div>
+
+          <!-- Store switch (which seller account Eligibility Check runs against) -->
+          <div>
+            <div class="abbr-section-title" style="margin-bottom:6px;">Store (Eligibility Check)</div>
+            <div class="seg-radio" role="radiogroup" aria-label="Eligibility store">
+              <label>
+                <input type="radio" name="tools-elig-store" id="tools-elig-store-default" value="default" checked />
+                Priority Pharmacy
+              </label>
+              <label>
+                <input type="radio" name="tools-elig-store" id="tools-elig-store-turba" value="turba" />
+                Turba
+              </label>
+            </div>
+            <div id="tools-elig-store-note" style="font-size:11px;color:#94a3b8;margin-top:4px;"></div>
+          </div>
+
+          <!-- Options checkboxes -->
+          <div style="display:flex;flex-direction:column;gap:10px;">
+            <div class="abbr-section-title" style="margin-bottom:2px;">What to run</div>
+            <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;padding:10px 12px;border:1px solid #e2e8f0;border-radius:8px;transition:background 120ms;" id="tools-opt-elig-wrap">
+              <div>
+                <div style="font-size:13px;font-weight:600;color:#1e293b;">Eligibility Check</div>
+                <div style="font-size:11px;color:#94a3b8;">Can your seller account list each ASIN in new condition?</div>
+              </div>
+              <label class="toggle-pill"><input type="checkbox" id="tools-opt-elig" checked /><span class="slider"></span></label>
+            </label>
+            <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;padding:10px 12px;border:1px solid #e2e8f0;border-radius:8px;transition:background 120ms;" id="tools-opt-sf-wrap">
+              <div>
+                <div style="font-size:13px;font-weight:600;color:#1e293b;">Storage Fees</div>
+                <div style="font-size:11px;color:#94a3b8;">FBA monthly fee per unit — non-peak &amp; Q4 peak columns.</div>
+              </div>
+              <label class="toggle-pill"><input type="checkbox" id="tools-opt-sf" checked /><span class="slider"></span></label>
+            </label>
+            <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;padding:10px 12px;border:1px solid #e2e8f0;border-radius:8px;transition:background 120ms;" id="tools-opt-generic-wrap">
+              <div>
+                <div style="font-size:13px;font-weight:600;color:#1e293b;">Generic Check</div>
+                <div style="font-size:11px;color:#94a3b8;">Is each ASIN Generic (SB85) or a DOG (delisted) ASIN? Validation-only — no listing is created.</div>
+              </div>
+              <label class="toggle-pill"><input type="checkbox" id="tools-opt-generic" /><span class="slider"></span></label>
+            </label>
+          </div>
+
+          <!-- Run button -->
+          <button id="tools-run-btn" class="btn btn-primary" style="width:100%;justify-content:center;">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+            Run
+          </button>
+
+          <!-- Progress section (hidden until run starts) -->
+          <div id="tools-progress-section" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+
+            <!-- Eligibility progress row -->
+            <div id="tools-elig-progress" class="hidden">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                <span style="font-size:12px;font-weight:600;color:#6366f1;">Eligibility</span>
+                <span id="tools-elig-label" style="font-size:11px;color:#94a3b8;"></span>
+              </div>
+              <div style="height:6px;background:#e2e8f0;border-radius:99px;overflow:hidden;">
+                <div id="tools-elig-bar" style="height:100%;background:linear-gradient(90deg,#6366f1,#818cf8);border-radius:99px;width:0%;transition:width 0.4s ease;"></div>
+              </div>
+              <!-- Eligibility stats -->
+              <div id="tools-elig-stats" style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
+                <span style="font-size:11px;background:#f0fdf4;color:#16a34a;border-radius:99px;padding:2px 8px;font-weight:600;">✓ <span id="tp-elig-can">0</span> can sell</span>
+                <span style="font-size:11px;background:#fffbeb;color:#d97706;border-radius:99px;padding:2px 8px;font-weight:600;">⚠ <span id="tp-elig-appr">0</span> needs approval</span>
+                <span style="font-size:11px;background:#fef2f2;color:#dc2626;border-radius:99px;padding:2px 8px;font-weight:600;">✗ <span id="tp-elig-rest">0</span> restricted</span>
+                <span style="font-size:11px;background:#f8fafc;color:#64748b;border-radius:99px;padding:2px 8px;font-weight:600;"><span id="tp-elig-dog">0</span> DOG</span>
+                <span style="font-size:11px;background:#f8fafc;color:#94a3b8;border-radius:99px;padding:2px 8px;font-weight:600;"><span id="tp-elig-err">0</span> error</span>
+              </div>
+            </div>
+
+            <!-- Storage fees progress row -->
+            <div id="tools-sf-progress" class="hidden">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                <span style="font-size:12px;font-weight:600;color:#f59e0b;">Storage Fees</span>
+                <span id="tools-sf-label" style="font-size:11px;color:#94a3b8;"></span>
+              </div>
+              <div style="height:6px;background:#e2e8f0;border-radius:99px;overflow:hidden;">
+                <div id="tools-sf-bar" style="height:100%;background:linear-gradient(90deg,#f59e0b,#fbbf24);border-radius:99px;width:0%;transition:width 0.4s ease;"></div>
+              </div>
+              <!-- Storage stats -->
+              <div id="tools-sf-stats" style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
+                <span style="font-size:11px;background:#f0fdf4;color:#16a34a;border-radius:99px;padding:2px 8px;font-weight:600;">✓ <span id="tp-sf-ok">0</span> with dims</span>
+                <span style="font-size:11px;background:#fffbeb;color:#d97706;border-radius:99px;padding:2px 8px;font-weight:600;"><span id="tp-sf-nodims">0</span> no dims</span>
+                <span style="font-size:11px;background:#fef2f2;color:#dc2626;border-radius:99px;padding:2px 8px;font-weight:600;"><span id="tp-sf-err">0</span> error</span>
+              </div>
+            </div>
+
+            <!-- Generic check progress row -->
+            <div id="tools-generic-progress" class="hidden">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                <span style="font-size:12px;font-weight:600;color:#8b5cf6;">Generic Check</span>
+                <span id="tools-generic-label" style="font-size:11px;color:#94a3b8;"></span>
+              </div>
+              <div style="height:6px;background:#e2e8f0;border-radius:99px;overflow:hidden;">
+                <div id="tools-generic-bar" style="height:100%;background:linear-gradient(90deg,#8b5cf6,#a78bfa);border-radius:99px;width:0%;transition:width 0.4s ease;"></div>
+              </div>
+              <div id="tools-generic-stats" style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
+                <span style="font-size:11px;background:#f5f3ff;color:#7c3aed;border-radius:99px;padding:2px 8px;font-weight:600;"><span id="tp-gen-generic">0</span> generic</span>
+                <span style="font-size:11px;background:#f0fdf4;color:#16a34a;border-radius:99px;padding:2px 8px;font-weight:600;">✓ <span id="tp-gen-not">0</span> not generic</span>
+                <span style="font-size:11px;background:#f8fafc;color:#64748b;border-radius:99px;padding:2px 8px;font-weight:600;"><span id="tp-gen-dog">0</span> DOG</span>
+                <span style="font-size:11px;background:#fef2f2;color:#dc2626;border-radius:99px;padding:2px 8px;font-weight:600;"><span id="tp-gen-err">0</span> error</span>
+              </div>
+            </div>
+
+          </div><!-- /tools-progress-section -->
+
+          <!-- Export button (shown when done) -->
+          <button id="tools-export-btn" class="btn btn-secondary hidden" style="width:100%;justify-content:center;">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M20 21H4"/></svg>
+            Download CSV
+          </button>
+
+        </div><!-- /tools-tab-asin -->
+
+        <!-- Check Brand (brand-wide gating) -->
+        <div id="tools-tab-brand" class="tools-pane tools-pane-card hidden">
+          <div>
+            <div class="abbr-section-title" style="margin-bottom:4px;">Check Brand (gating)</div>
+            <div style="font-size:11px;color:#94a3b8;margin-bottom:10px;">
+              Are we gated on a brand across the board? Samples a few of each brand's
+              live ASINs straight from Amazon's own catalog instead of checking ASINs
+              one at a time — a brand block ("not approved to list this brand")
+              applies uniformly. One brand per line, or upload a .txt/.csv.
+            </div>
+
+            <!-- Sample-size settings -->
+            <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
+              <span style="font-size:11px;color:#94a3b8;">Check:</span>
+              <span id="brand-check-mode-label-count" style="font-size:11px;font-weight:600;color:#94a3b8;">Fixed</span>
+              <label class="toggle-pill">
+                <input type="checkbox" id="brand-check-mode-pct" checked />
+                <span class="slider"></span>
+              </label>
+              <span id="brand-check-mode-label-pct" style="font-size:11px;font-weight:600;color:#1e293b;">Percent</span>
+              <input id="brand-check-sample-val" type="number" min="1" max="100" value="10"
+                data-mode="pct" data-pct="10" data-count="8"
+                style="width:70px;box-sizing:border-box;font-size:12px;padding:5px 6px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;" />
+              <span id="brand-check-mode-suffix" style="font-size:11px;color:#94a3b8;">% of each brand's live ASINs.</span>
+            </div>
+
+            <textarea id="brand-check-input" rows="7"
+              placeholder="ColorStay&#10;Babor&#10;Bodum&#10;… one brand per line"
+              style="width:100%;box-sizing:border-box;resize:vertical;font-size:13px;padding:8px 10px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;line-height:1.5;"></textarea>
+
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;">
+              <label for="brand-check-file" class="btn btn-secondary text-xs" style="cursor:pointer;">
+                Upload list…
+              </label>
+              <input id="brand-check-file" type="file" accept=".txt,.csv" class="hidden" />
+              <span id="brand-check-count" style="font-size:11px;color:#94a3b8;"></span>
+            </div>
+
+            <div style="display:flex;gap:8px;margin-top:10px;">
+              <button id="brand-check-btn" class="btn btn-secondary whitespace-nowrap" style="flex:1;justify-content:center;">Check</button>
+              <button id="brand-check-export-btn" class="btn btn-secondary text-xs hidden" style="white-space:nowrap;">Download CSV</button>
+            </div>
+
+            <div id="brand-check-progress" class="hidden" style="font-size:11px;color:#94a3b8;margin-top:8px;"></div>
+
+            <!-- Single-brand result (kept for the 1-brand case) -->
+            <div id="brand-check-result" class="hidden" style="margin-top:10px;font-size:12px;line-height:1.5;padding:10px 12px;border-radius:8px;"></div>
+
+            <!-- Bulk results table (2+ brands) -->
+            <div id="brand-check-table-wrap" class="hidden" style="margin-top:10px;overflow-x:auto;">
+              <table style="width:100%;border-collapse:collapse;font-size:12px;">
+                <thead>
+                  <tr style="text-align:left;color:#94a3b8;border-bottom:1px solid #e2e8f0;">
+                    <th style="padding:4px 6px;">Brand</th>
+                    <th style="padding:4px 6px;">Verdict</th>
+                    <th style="padding:4px 6px;">Detail</th>
+                    <th style="padding:4px 6px;">Notes</th>
+                  </tr>
+                </thead>
+                <tbody id="brand-check-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div><!-- /tools-tab-brand -->
+
+        <!-- MPN Check -->
+        <div id="tools-tab-mpn" class="tools-pane tools-pane-card hidden" style="display:flex;flex-direction:column;gap:16px;">
+          <div>
+            <div class="abbr-section-title" style="margin-bottom:4px;">MPN Check</div>
+            <div style="font-size:11px;color:#94a3b8;margin-bottom:10px;">
+              Look up part numbers straight from the database. An MPN alone isn't unique
+              across manufacturers, so each one needs its manufacturer/brand to match correctly.
+            </div>
+
+            <!-- Manufacturer mode -->
+            <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;flex-wrap:wrap;">
+              <span id="mpn-check-mode-label-one" style="font-size:11px;font-weight:600;color:#1e293b;">One manufacturer for all</span>
+              <label class="toggle-pill">
+                <input type="checkbox" id="mpn-check-mode-multi" />
+                <span class="slider"></span>
+              </label>
+              <span id="mpn-check-mode-label-multi" style="font-size:11px;font-weight:600;color:#94a3b8;">Per line (2nd column)</span>
+            </div>
+
+            <div id="mpn-check-one-wrap" style="margin-bottom:8px;">
+              <input id="mpn-check-one-mfr" type="text" placeholder="Manufacturer / brand for every MPN below"
+                style="width:100%;box-sizing:border-box;font-size:13px;padding:8px 10px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;" />
+            </div>
+
+            <textarea id="mpn-check-input" rows="6"
+              placeholder="1-0425N&#9;Medline&#10;1271&#9;Teleflex&#10;… one per line, MPN then manufacturer (tab, comma, or spaces apart)"
+              style="width:100%;box-sizing:border-box;resize:vertical;font-family:monospace;font-size:12px;padding:10px 12px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;line-height:1.5;"></textarea>
+
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;">
+              <label for="mpn-check-file" class="btn btn-secondary text-xs" style="cursor:pointer;">
+                Upload list…
+              </label>
+              <input id="mpn-check-file" type="file" accept=".txt,.csv" class="hidden" />
+              <span id="mpn-check-count" style="font-size:11px;color:#94a3b8;"></span>
+            </div>
+
+            <!-- What to find -->
+            <div style="margin-top:14px;">
+              <div class="abbr-section-title" style="margin-bottom:6px;">Find</div>
+              <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;padding:10px 12px;border:1px solid #e2e8f0;border-radius:8px;">
+                <div>
+                  <div style="font-size:13px;font-weight:600;color:#1e293b;">Qty / Case</div>
+                  <div style="font-size:11px;color:#94a3b8;">From AccessGUDID: Qty/Case = count at the highest sub-case packaging tier (e.g. 6 boxes/case); EA/Case = total individual units per case (e.g. 24).</div>
+                </div>
+                <label class="toggle-pill"><input type="checkbox" id="mpn-check-opt-qty" checked /><span class="slider"></span></label>
+              </label>
+            </div>
+
+            <!-- AI web-search fallback (separate option, opt-in) -->
+            <div style="margin-top:8px;">
+              <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;padding:10px 12px;border:1px solid #e2e8f0;border-radius:8px;">
+                <div>
+                  <div style="font-size:13px;font-weight:600;color:#1e293b;">Search the web with AI</div>
+                  <div style="font-size:11px;color:#94a3b8;">For anything the database can't answer, ask an LLM to verify the answer from the web. Slower &mdash; runs as a second pass.</div>
+                </div>
+                <label class="toggle-pill"><input type="checkbox" id="mpn-check-opt-ai" /><span class="slider"></span></label>
+              </label>
+            </div>
+
+            <div style="display:flex;gap:8px;margin-top:12px;">
+              <button id="mpn-check-btn" class="btn btn-primary" style="flex:1;justify-content:center;">Check</button>
+              <button id="mpn-check-export-btn" class="btn btn-secondary text-xs hidden" style="white-space:nowrap;">Download CSV</button>
+            </div>
+
+            <div id="mpn-check-progress" class="hidden" style="font-size:11px;color:#94a3b8;margin-top:8px;"></div>
+            <div id="mpn-check-sync-status" style="font-size:10px;color:#cbd5e1;margin-top:4px;"></div>
+
+            <div id="mpn-check-table-wrap" class="hidden" style="margin-top:10px;overflow-x:auto;">
+              <table style="width:100%;border-collapse:collapse;font-size:12px;">
+                <thead>
+                  <tr style="text-align:left;color:#94a3b8;border-bottom:1px solid #e2e8f0;">
+                    <th style="padding:4px 6px;">MPN</th>
+                    <th style="padding:4px 6px;">Manufacturer</th>
+                    <th style="padding:4px 6px;">Qty / Case</th>
+                    <th style="padding:4px 6px;">EA / Case</th>
+                    <th style="padding:4px 6px;">Note</th>
+                  </tr>
+                </thead>
+                <tbody id="mpn-check-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div><!-- /tools-tab-mpn -->
+
+        <div id="tools-tab-quicksearch" class="tools-pane hidden" style="display:flex;flex-direction:column;gap:16px;">
+
+          <!-- Search form card -->
+          <div class="card qs-form-card">
+            <div style="padding: 20px 20px 18px;">
+
+              <!-- Identifier fields (multi-tag inputs) -->
+              <div class="qs-field-group mb-4">
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;flex-wrap:wrap;gap:6px;">
+                  <div class="qs-field-group-label" style="margin-bottom:0;">Identifiers</div>
+                  <span style="font-size:11px;color:#94a3b8;">Press <kbd style="padding:1px 5px;border-radius:4px;background:#f1f5f9;border:1px solid #e2e8f0;font-size:10px;">Enter</kbd> or <kbd style="padding:1px 5px;border-radius:4px;background:#f1f5f9;border:1px solid #e2e8f0;font-size:10px;">,</kbd> to add multiple</span>
+                </div>
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px 16px;">
+                  <div>
+                    <label class="block text-xs font-semibold mb-1" style="color: #64748b;">UPC / EAN / Barcode</label>
+                    <div class="tag-input-wrap" id="qs-upc-wrap" onclick="document.getElementById('qs-upc').focus()">
+                      <input id="qs-upc" class="tag-input-inner" type="text" autocomplete="off" placeholder="e.g. 012345678901…">
+                    </div>
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold mb-1" style="color: #64748b;">Item ID / MPN / SKU</label>
+                    <div class="tag-input-wrap" id="qs-itemid-wrap" onclick="document.getElementById('qs-itemid').focus()">
+                      <input id="qs-itemid" class="tag-input-inner" type="text" autocomplete="off" placeholder="e.g. ASL02…">
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Context fields -->
+              <div class="qs-field-group mb-4">
+                <div class="qs-field-group-label">Context (single search)</div>
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px 16px;">
+                  <div>
+                    <label class="block text-xs font-semibold mb-1" style="color: #64748b;">Product Title</label>
+                    <input id="qs-title" type="text" class="input-field" placeholder="e.g. DawnMist 2 oz After Shave Lotion">
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold mb-1" style="color: #64748b;">Brand</label>
+                    <input id="qs-brand" type="text" class="input-field" placeholder="e.g. DawnMist">
+                  </div>
+                </div>
+              </div>
+
+              <!-- Options row -->
+              <div style="display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap;">
+                <div>
+                  <label class="block text-xs font-semibold mb-2" style="color: #64748b;">Vetting Mode</label>
+                  <div style="display: flex; gap: 6px; background: var(--grey-100, #eef0f4); border-radius: 22px; padding: 3px;">
+                    <button id="qs-mode-cpg" class="qs-mode-btn active" data-mode="cpg">CPG</button>
+                    <button id="qs-mode-medical" class="qs-mode-btn" data-mode="medical">Medical</button>
+                  </div>
+                </div>
+                <div style="flex: 1; min-width: 100px; max-width: 140px;">
+                  <label class="block text-xs font-semibold mb-1" style="color: #64748b;">Min BSR</label>
+                  <input id="qs-min-rank" type="number" class="input-field w-full" placeholder="0 = no floor" min="0">
+                </div>
+                <div style="flex: 1; min-width: 100px; max-width: 140px;">
+                  <label class="block text-xs font-semibold mb-1" style="color: #64748b;">Max BSR</label>
+                  <input id="qs-max-rank" type="number" class="input-field w-full" placeholder="0 = no cap" min="0">
+                </div>
+                <div style="flex: 1; min-width: 200px; max-width: 280px;">
+                  <label class="block text-xs font-semibold mb-1" style="color: #64748b;" for="qs-scoring-method">Scoring method</label>
+                  <select id="qs-scoring-method" class="input-field w-full">
+                    <option value="weighted">Weighted</option>
+                    <option value="cascade">Cascade</option>
+                    <option value="classifier">Classifier</option>
+                    <option value="old">Old scorer</option>
+                  </select>
+                  <div id="qs-scoring-method-help" class="text-xs mt-1" style="color:#6b7480;line-height:1.4;"></div>
+                </div>
+              </div>
+              <div style="display:flex;gap:10px;align-items:center;justify-content:flex-end;margin-top:14px;flex-wrap:wrap;">
+                <span id="qs-status-text" class="text-xs hidden" style="color: #6b7480;"></span>
+                <button id="qs-clear-btn" class="btn btn-secondary">Clear</button>
+                <button id="qs-search-btn" class="btn btn-primary" style="min-width: 145px; gap: 7px; justify-content:center;">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                  Search Amazon
+                </button>
+              </div>
+
+            </div>
+          </div>
+
+          <!-- Results area -->
+          <div id="qs-results-area" class="hidden">
+
+            <!-- Summary bar -->
+            <div class="flex items-center justify-between mb-3" style="flex-wrap:wrap;gap:8px;">
+              <div id="qs-results-summary" class="text-sm font-semibold" style="color: var(--purple-800);"></div>
+              <div style="display: flex; gap: 6px; background: var(--grey-100, #eef0f4); border-radius: 22px; padding: 3px;">
+                <button id="qs-filter-all"          class="qs-filter-btn active" data-filter="all">All</button>
+                <button id="qs-filter-verified"     class="qs-filter-btn" data-filter="verified">Verified</button>
+                <button id="qs-filter-review"       class="qs-filter-btn" data-filter="review">Review</button>
+                <button id="qs-filter-not_approved" class="qs-filter-btn" data-filter="not_approved">Not Approved</button>
+              </div>
+            </div>
+
+            <!-- Results table -->
+            <div class="card">
+              <div style="overflow-x: auto;">
+                <table class="results-table" style="width: 100%;">
+                  <thead>
+                    <tr>
+                      <th style="width: 80px;">Score</th>
+                      <th style="width: 100px;">Verdict</th>
+                      <th style="width: 120px;">ASIN</th>
+                      <th>Amazon Title</th>
+                      <th style="width: 100px;">BSR</th>
+                      <th style="width: 130px;">Category</th>
+                      <th style="width: 120px;">UPC</th>
+                      <th style="width: 110px;">MPN</th>
+                      <th style="width: 90px;">Source</th>
+                      <th style="width: 130px;">Price &amp; Storage</th>
+                      <th id="qs-th-query" style="width: 110px;" class="hidden">Query</th>
+                    </tr>
+                  </thead>
+                  <tbody id="qs-results-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+          </div>
+
+          <!-- Empty / idle state -->
+          <div id="qs-empty-state" class="text-center" style="padding: 40px 0; color: #94a3b8;">
+            <div style="width: 56px; height: 56px; border-radius: 50%; background: var(--purple-50, #f4f0ff); display: flex; align-items: center; justify-content: center; margin: 0 auto 14px;">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--purple-400, #8b76e5)" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            </div>
+            <div class="text-sm font-semibold" style="color: #475569; margin-bottom: 4px;">Ready to search</div>
+            <div class="text-xs" style="color: #94a3b8;">Fill in at least one field above and click <strong style="color: var(--purple-600);">Search Amazon</strong>.</div>
+          </div>
+
+        </div><!-- /tools-tab-quicksearch -->
+
+        <div id="tools-tab-po" class="tools-pane hidden" style="display:flex;flex-direction:column;gap:16px;">
+
+          <!-- ===== Status — watched/sent counts + a manual refresh. Pinned to the -->
+          <!-- top per user request. Default/tool-wide recipients were removed -->
+          <!-- (2026-10-15) — every Add-PO submission now requires its own. -->
+          <div id="poa-automation-card"></div>
+
+          <!-- ===== Analyze a PO (on-demand): runs right now, independent of the -->
+          <!-- day-before-ETA automation below. -->
+          <div class="card" style="padding:16px;">
+            <div class="abbr-section-title" style="margin-bottom:4px;">Analyze a PO</div>
+            <div style="font-size:11px;color:#94a3b8;margin-bottom:10px;">
+              Runs immediately — separate from the automated day-before-ETA emails.
+            </div>
+            <input id="poa-input" type="text" placeholder="49932 or 49932, 49933"
+              style="width:100%;box-sizing:border-box;font-size:13px;padding:10px 12px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;margin-bottom:10px;" />
+            <div style="display:flex;gap:8px;align-items:center;">
+              <button id="poa-run" class="btn btn-primary" style="flex:1;justify-content:center;">Run analysis</button>
+              <button id="poa-download" class="btn btn-secondary hidden" style="flex:1;justify-content:center;">Download report</button>
+            </div>
+            <div id="poa-progress" class="hidden" style="margin-top:10px;font-size:12px;color:#6b7480;"></div>
+            <div id="poa-error" class="hidden" style="margin-top:10px;font-size:12px;color:#dc2626;"></div>
+            <div id="poa-skipped" class="hidden" style="margin-top:10px;font-size:12px;color:#b45309;"></div>
+          </div>
+
+          <!-- ===== Add PO: adds to the automation's watchlist; a recipient is -->
+          <!-- required (no tool-wide fallback). -->
+          <div class="card" style="padding:16px;">
+            <div class="abbr-section-title" style="margin-bottom:4px;">Add PO</div>
+            <div style="font-size:11px;color:#94a3b8;margin-bottom:10px;">
+              PO number(s), comma-separated. A recipient is required.
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;">
+              <input id="poa-watch-input" type="text" placeholder="49932, 49933"
+                style="flex:1;box-sizing:border-box;font-size:13px;padding:10px 12px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;" />
+              <button id="poa-watch-recip-btn" type="button" class="btn btn-secondary" style="flex:1;justify-content:space-between;white-space:nowrap;">
+                <span id="poa-watch-recip-label">Choose recipient</span>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+              </button>
+            </div>
+            <button id="poa-watch-add" class="btn btn-primary" style="width:100%;justify-content:center;">Add</button>
+          </div>
+
+          <!-- ===== Awaiting Analysis — PO # + vendor; hover a row for the full -->
+          <!-- detail (description of goods, amount, recipients). -->
+          <div class="card" style="padding:16px;">
+            <div class="abbr-section-title" style="margin-bottom:10px;">Awaiting Analysis</div>
+            <div id="poa-awaiting-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+          </div>
+
+          <!-- ===== Archive — POs already analyzed; download the report that was -->
+          <!-- generated and emailed. -->
+          <div class="card" style="padding:16px;">
+            <div class="abbr-section-title" style="margin-bottom:10px;">Archive</div>
+            <div id="poa-archive-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+          </div>
+
+        </div><!-- /tools-tab-po -->
+
+        <div id="tools-tab-seller" class="tools-pane hidden" style="display:flex;flex-direction:column;gap:16px;">
+
+          <!-- ===== Seller Analytics: look up a seller's identity and run the same -->
+          <!-- Offer Analytics breakdown against their full Amazon catalog, in one go. -->
+          <div class="card" style="padding:18px;">
+            <div class="abbr-section-title" style="margin-bottom:4px;">Seller Analytics</div>
+            <div style="font-size:11px;color:#94a3b8;margin-bottom:10px;">
+              Amazon Seller ID (e.g. AC1LRL2P9US2W) — found in a storefront URL's <code>seller=</code> parameter. For every ASIN we already carry (a Main SKU exists in SellerCloud), Product Cost is the real latest PO cost; for everything else it's a <strong>target price</strong> — the most we could pay and still clear the ROI below.
+            </div>
+            <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;">
+              <div style="flex:2;min-width:200px;">
+                <label style="display:block;font-size:11px;font-weight:600;color:#6b7480;margin-bottom:4px;">Seller ID</label>
+                <input id="sa-seller-input" type="text" placeholder="AC1LRL2P9US2W"
+                  style="width:100%;box-sizing:border-box;font-size:13px;padding:10px 12px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;" />
+              </div>
+              <div style="flex:1;min-width:120px;">
+                <label style="display:block;font-size:11px;font-weight:600;color:#6b7480;margin-bottom:4px;">Target ROI %</label>
+                <input id="sa-roi-input" type="number" value="30" min="1" max="500" step="1"
+                  style="width:100%;box-sizing:border-box;font-size:13px;padding:9px 12px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;" />
+              </div>
+              <button id="sa-run-btn" class="btn btn-primary" style="white-space:nowrap;">Run Analysis</button>
+            </div>
+            <div id="sa-lookup-result" class="hidden" style="margin-top:12px;font-size:12px;color:#334155;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:10px 12px;"></div>
+            <div id="sa-progress" class="hidden" style="margin-top:12px;font-size:12px;color:#6b7480;"></div>
+            <div id="sa-error" class="hidden" style="margin-top:12px;font-size:12px;color:#dc2626;"></div>
+            <button id="sa-download-btn" class="btn btn-secondary hidden" style="width:100%;justify-content:center;margin-top:12px;">Download report</button>
+          </div>
+
+        </div><!-- /tools-tab-seller -->
+
+        <div id="tools-tab-competitor" class="tools-pane hidden" style="display:flex;flex-direction:column;gap:16px;">
+          <!-- ===== Competitor Analysis (2026-11-03): same item, other brands -> market size, -->
+          <!-- price per unit, units/revenue, brands, Buy Box sellers. services/competitor_analysis.py -->
+          <div class="card" style="padding:18px;">
+            <div class="abbr-section-title" style="margin-bottom:4px;">Competitor Analysis</div>
+            <div style="font-size:11px;color:#94a3b8;margin-bottom:10px;">
+              Describe our product (it doesn't need to be on Amazon yet). Every Amazon listing of the <strong>same item from other brands</strong> is found (Amazon search + Keepa), sorted by AI into <strong>exact</strong> matches and <strong>close</strong> variants, and sized up: units &amp; revenue per month, price per unit (avg / median / lowest), sales rank, brands and Buy Box sellers. Takes ~5–15 min per product.
+            </div>
+            <div style="display:flex;gap:12px;flex-wrap:wrap;">
+              <div style="flex:3;min-width:260px;">
+                <label style="display:block;font-size:11px;font-weight:600;color:#6b7480;margin-bottom:4px;">Product description</label>
+                <input id="ca-desc" type="text" placeholder="3 inch paring knife, single knife" style="width:100%;box-sizing:border-box;font-size:13px;padding:9px 12px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;" />
+              </div>
+              <div style="flex:1;min-width:130px;">
+                <label style="display:block;font-size:11px;font-weight:600;color:#6b7480;margin-bottom:4px;">Our ASIN (optional)</label>
+                <input id="ca-asin" type="text" placeholder="B0…" style="width:100%;box-sizing:border-box;font-size:13px;padding:9px 12px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;" />
+              </div>
+              <div style="flex:1;min-width:110px;">
+                <label style="display:block;font-size:11px;font-weight:600;color:#6b7480;margin-bottom:4px;">Our price / unit (optional)</label>
+                <input id="ca-price" type="number" min="0" step="0.01" placeholder="12.99" style="width:100%;box-sizing:border-box;font-size:13px;padding:9px 12px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;" />
+              </div>
+            </div>
+            <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-top:10px;">
+              <div style="flex:3;min-width:260px;">
+                <label style="display:block;font-size:11px;font-weight:600;color:#6b7480;margin-bottom:4px;">Extra search phrases (optional, comma-separated)</label>
+                <input id="ca-terms" type="text" placeholder='3" paring knife, small kitchen knife' style="width:100%;box-sizing:border-box;font-size:13px;padding:9px 12px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;" />
+              </div>
+              <button id="ca-run-btn" class="btn btn-primary" style="white-space:nowrap;">Run Analysis</button>
+            </div>
+            <div style="margin-top:14px;padding-top:12px;border-top:1px dashed #e2e8f0;display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:12px;color:#6b7480;">
+              <span><strong>Bulk:</strong> one product per row (Description, Our ASIN, Our Price, Extra Search Terms), max 50.</span>
+              <a href="/api/competitor-analysis/template" style="color:var(--brand-600,#2563eb);">Download template</a>
+              <input id="ca-bulk-file" type="file" accept=".xlsx,.xls,.csv" style="font-size:12px;" />
+              <button id="ca-bulk-btn" class="btn btn-secondary" style="white-space:nowrap;">Run Bulk</button>
+            </div>
+            <div id="ca-progress" class="hidden" style="margin-top:12px;font-size:12px;color:#6b7480;"></div>
+            <div id="ca-error" class="hidden" style="margin-top:12px;font-size:12px;color:#dc2626;"></div>
+            <div style="display:flex;gap:8px;margin-top:12px;">
+              <button id="ca-download-btn" class="btn btn-secondary hidden" style="flex:1;justify-content:center;">Download report</button>
+              <button id="ca-cancel-btn" class="btn btn-secondary hidden" style="justify-content:center;">Cancel</button>
+            </div>
+          </div>
+          <div id="ca-summary" class="hidden" style="display:flex;flex-direction:column;gap:12px;"></div>
+        </div><!-- /tools-tab-competitor -->
+
+        </div><!-- /.tools-page-body -->
+      </div><!-- /#view-tools -->
 
       <!-- view-seller-analytics removed — Seller Analytics is now a Toolbox sub-tab (#tools-tab-seller) -->
 
@@ -1775,599 +2361,6 @@
       </div>
     </div>
   </div>
-
-  <!-- ==================== Tools side panel ==================== -->
-  <div id="tools-panel" class="side-panel side-panel-wide tools-panel">
-    <div class="side-panel-header tools-panel-header">
-      <div class="flex items-center gap-3">
-        <div class="tools-panel-header-icon">
-          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
-        </div>
-        <div>
-          <div class="tools-panel-title">Toolbox</div>
-          <div class="tools-panel-subtitle">Eligibility, storage fees, brand/MPN checks &amp; quick search</div>
-        </div>
-      </div>
-      <button id="tools-close" class="icon-btn" title="Close">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
-      </button>
-    </div>
-
-    <!-- Toolbox sub-tabs -->
-    <div class="lib-type-tabs tools-tab-bar" role="tablist">
-      <button class="lib-type-tab active" data-tools-tab="asin" type="button">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2 4 5v6c0 5 3.5 9 8 11 4.5-2 8-6 8-11V5z"/><path d="m9 12 2 2 4-4"/></svg>
-        ASIN Check
-      </button>
-      <button class="lib-type-tab" data-tools-tab="po" type="button">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="13" y2="17"/></svg>
-        PO Analytics
-      </button>
-      <button class="lib-type-tab" data-tools-tab="brand" type="button">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L3 13V3h10l7.59 7.59a2 2 0 0 1 0 2.82z"/><circle cx="7.5" cy="7.5" r="1.3"/></svg>
-        Brand Check
-      </button>
-      <button class="lib-type-tab" data-tools-tab="mpn" type="button">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 5v14M7 5v14M10 5v14M14 5v14M17 5v14M21 5v14"/></svg>
-        MPN Check
-      </button>
-      <button class="lib-type-tab" data-tools-tab="quicksearch" type="button">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-        Quick Search
-      </button>
-      <button class="lib-type-tab" data-tools-tab="seller" type="button">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="7" r="4"/><path d="M5.5 21a6.5 6.5 0 0 1 13 0"/></svg>
-        Seller Analytics
-      </button>
-      <button class="lib-type-tab" data-tools-tab="competitor" type="button">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><rect x="7" y="12" width="3" height="6"/><rect x="12" y="8" width="3" height="10"/><rect x="17" y="5" width="3" height="13"/></svg>
-        Competitor Analysis
-      </button>
-    </div>
-
-    <div id="tools-tab-asin" style="flex:1;overflow-y:auto;padding:18px 20px;display:flex;flex-direction:column;gap:16px;">
-
-      <!-- ASIN input -->
-      <div>
-        <label class="abbr-label" style="display:block;margin-bottom:6px;">ASINs</label>
-        <textarea id="tools-asin-input" rows="7"
-          placeholder="B09XYZ1234&#10;B08ABC5678&#10;B07DEF9012&#10;…&#10;One per line, or comma/space-separated. Up to 5,000."
-          style="width:100%;box-sizing:border-box;resize:vertical;font-family:monospace;font-size:12px;padding:10px 12px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;line-height:1.5;"></textarea>
-        <div id="tools-asin-count" style="font-size:12px;color:#94a3b8;margin-top:4px;"></div>
-      </div>
-
-      <!-- Store switch (which seller account Eligibility Check runs against) -->
-      <div>
-        <div class="abbr-section-title" style="margin-bottom:6px;">Store (Eligibility Check)</div>
-        <div class="seg-radio" role="radiogroup" aria-label="Eligibility store">
-          <label>
-            <input type="radio" name="tools-elig-store" id="tools-elig-store-default" value="default" checked />
-            Priority Pharmacy
-          </label>
-          <label>
-            <input type="radio" name="tools-elig-store" id="tools-elig-store-turba" value="turba" />
-            Turba
-          </label>
-        </div>
-        <div id="tools-elig-store-note" style="font-size:11px;color:#94a3b8;margin-top:4px;"></div>
-      </div>
-
-      <!-- Options checkboxes -->
-      <div style="display:flex;flex-direction:column;gap:10px;">
-        <div class="abbr-section-title" style="margin-bottom:2px;">What to run</div>
-        <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;padding:10px 12px;border:1px solid #e2e8f0;border-radius:8px;transition:background 120ms;" id="tools-opt-elig-wrap">
-          <div>
-            <div style="font-size:13px;font-weight:600;color:#1e293b;">Eligibility Check</div>
-            <div style="font-size:11px;color:#94a3b8;">Can your seller account list each ASIN in new condition?</div>
-          </div>
-          <label class="toggle-pill"><input type="checkbox" id="tools-opt-elig" checked /><span class="slider"></span></label>
-        </label>
-        <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;padding:10px 12px;border:1px solid #e2e8f0;border-radius:8px;transition:background 120ms;" id="tools-opt-sf-wrap">
-          <div>
-            <div style="font-size:13px;font-weight:600;color:#1e293b;">Storage Fees</div>
-            <div style="font-size:11px;color:#94a3b8;">FBA monthly fee per unit — non-peak &amp; Q4 peak columns.</div>
-          </div>
-          <label class="toggle-pill"><input type="checkbox" id="tools-opt-sf" checked /><span class="slider"></span></label>
-        </label>
-        <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;padding:10px 12px;border:1px solid #e2e8f0;border-radius:8px;transition:background 120ms;" id="tools-opt-generic-wrap">
-          <div>
-            <div style="font-size:13px;font-weight:600;color:#1e293b;">Generic Check</div>
-            <div style="font-size:11px;color:#94a3b8;">Is each ASIN Generic (SB85) or a DOG (delisted) ASIN? Validation-only — no listing is created.</div>
-          </div>
-          <label class="toggle-pill"><input type="checkbox" id="tools-opt-generic" /><span class="slider"></span></label>
-        </label>
-      </div>
-
-      <!-- Run button -->
-      <button id="tools-run-btn" class="btn btn-primary" style="width:100%;justify-content:center;">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-        Run
-      </button>
-
-      <!-- Progress section (hidden until run starts) -->
-      <div id="tools-progress-section" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
-
-        <!-- Eligibility progress row -->
-        <div id="tools-elig-progress" class="hidden">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-            <span style="font-size:12px;font-weight:600;color:#6366f1;">Eligibility</span>
-            <span id="tools-elig-label" style="font-size:11px;color:#94a3b8;"></span>
-          </div>
-          <div style="height:6px;background:#e2e8f0;border-radius:99px;overflow:hidden;">
-            <div id="tools-elig-bar" style="height:100%;background:linear-gradient(90deg,#6366f1,#818cf8);border-radius:99px;width:0%;transition:width 0.4s ease;"></div>
-          </div>
-          <!-- Eligibility stats -->
-          <div id="tools-elig-stats" style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
-            <span style="font-size:11px;background:#f0fdf4;color:#16a34a;border-radius:99px;padding:2px 8px;font-weight:600;">✓ <span id="tp-elig-can">0</span> can sell</span>
-            <span style="font-size:11px;background:#fffbeb;color:#d97706;border-radius:99px;padding:2px 8px;font-weight:600;">⚠ <span id="tp-elig-appr">0</span> needs approval</span>
-            <span style="font-size:11px;background:#fef2f2;color:#dc2626;border-radius:99px;padding:2px 8px;font-weight:600;">✗ <span id="tp-elig-rest">0</span> restricted</span>
-            <span style="font-size:11px;background:#f8fafc;color:#64748b;border-radius:99px;padding:2px 8px;font-weight:600;"><span id="tp-elig-dog">0</span> DOG</span>
-            <span style="font-size:11px;background:#f8fafc;color:#94a3b8;border-radius:99px;padding:2px 8px;font-weight:600;"><span id="tp-elig-err">0</span> error</span>
-          </div>
-        </div>
-
-        <!-- Storage fees progress row -->
-        <div id="tools-sf-progress" class="hidden">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-            <span style="font-size:12px;font-weight:600;color:#f59e0b;">Storage Fees</span>
-            <span id="tools-sf-label" style="font-size:11px;color:#94a3b8;"></span>
-          </div>
-          <div style="height:6px;background:#e2e8f0;border-radius:99px;overflow:hidden;">
-            <div id="tools-sf-bar" style="height:100%;background:linear-gradient(90deg,#f59e0b,#fbbf24);border-radius:99px;width:0%;transition:width 0.4s ease;"></div>
-          </div>
-          <!-- Storage stats -->
-          <div id="tools-sf-stats" style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
-            <span style="font-size:11px;background:#f0fdf4;color:#16a34a;border-radius:99px;padding:2px 8px;font-weight:600;">✓ <span id="tp-sf-ok">0</span> with dims</span>
-            <span style="font-size:11px;background:#fffbeb;color:#d97706;border-radius:99px;padding:2px 8px;font-weight:600;"><span id="tp-sf-nodims">0</span> no dims</span>
-            <span style="font-size:11px;background:#fef2f2;color:#dc2626;border-radius:99px;padding:2px 8px;font-weight:600;"><span id="tp-sf-err">0</span> error</span>
-          </div>
-        </div>
-
-        <!-- Generic check progress row -->
-        <div id="tools-generic-progress" class="hidden">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-            <span style="font-size:12px;font-weight:600;color:#8b5cf6;">Generic Check</span>
-            <span id="tools-generic-label" style="font-size:11px;color:#94a3b8;"></span>
-          </div>
-          <div style="height:6px;background:#e2e8f0;border-radius:99px;overflow:hidden;">
-            <div id="tools-generic-bar" style="height:100%;background:linear-gradient(90deg,#8b5cf6,#a78bfa);border-radius:99px;width:0%;transition:width 0.4s ease;"></div>
-          </div>
-          <div id="tools-generic-stats" style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
-            <span style="font-size:11px;background:#f5f3ff;color:#7c3aed;border-radius:99px;padding:2px 8px;font-weight:600;"><span id="tp-gen-generic">0</span> generic</span>
-            <span style="font-size:11px;background:#f0fdf4;color:#16a34a;border-radius:99px;padding:2px 8px;font-weight:600;">✓ <span id="tp-gen-not">0</span> not generic</span>
-            <span style="font-size:11px;background:#f8fafc;color:#64748b;border-radius:99px;padding:2px 8px;font-weight:600;"><span id="tp-gen-dog">0</span> DOG</span>
-            <span style="font-size:11px;background:#fef2f2;color:#dc2626;border-radius:99px;padding:2px 8px;font-weight:600;"><span id="tp-gen-err">0</span> error</span>
-          </div>
-        </div>
-
-      </div><!-- /tools-progress-section -->
-
-      <!-- Export button (shown when done) -->
-      <button id="tools-export-btn" class="btn btn-secondary hidden" style="width:100%;justify-content:center;">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M20 21H4"/></svg>
-        Download CSV
-      </button>
-
-    </div><!-- /tools-tab-asin -->
-
-    <!-- Check Brand (brand-wide gating) -->
-    <div id="tools-tab-brand" class="hidden" style="flex:1;overflow-y:auto;padding:18px 20px;">
-      <div>
-        <div class="abbr-section-title" style="margin-bottom:4px;">Check Brand (gating)</div>
-        <div style="font-size:11px;color:#94a3b8;margin-bottom:10px;">
-          Are we gated on a brand across the board? Samples a few of each brand's
-          live ASINs straight from Amazon's own catalog instead of checking ASINs
-          one at a time — a brand block ("not approved to list this brand")
-          applies uniformly. One brand per line, or upload a .txt/.csv.
-        </div>
-
-        <!-- Sample-size settings -->
-        <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
-          <span style="font-size:11px;color:#94a3b8;">Check:</span>
-          <span id="brand-check-mode-label-count" style="font-size:11px;font-weight:600;color:#94a3b8;">Fixed</span>
-          <label class="toggle-pill">
-            <input type="checkbox" id="brand-check-mode-pct" checked />
-            <span class="slider"></span>
-          </label>
-          <span id="brand-check-mode-label-pct" style="font-size:11px;font-weight:600;color:#1e293b;">Percent</span>
-          <input id="brand-check-sample-val" type="number" min="1" max="100" value="10"
-            data-mode="pct" data-pct="10" data-count="8"
-            style="width:70px;box-sizing:border-box;font-size:12px;padding:5px 6px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;" />
-          <span id="brand-check-mode-suffix" style="font-size:11px;color:#94a3b8;">% of each brand's live ASINs.</span>
-        </div>
-
-        <textarea id="brand-check-input" rows="7"
-          placeholder="ColorStay&#10;Babor&#10;Bodum&#10;… one brand per line"
-          style="width:100%;box-sizing:border-box;resize:vertical;font-size:13px;padding:8px 10px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;line-height:1.5;"></textarea>
-
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;">
-          <label for="brand-check-file" class="btn btn-secondary text-xs" style="cursor:pointer;">
-            Upload list…
-          </label>
-          <input id="brand-check-file" type="file" accept=".txt,.csv" class="hidden" />
-          <span id="brand-check-count" style="font-size:11px;color:#94a3b8;"></span>
-        </div>
-
-        <div style="display:flex;gap:8px;margin-top:10px;">
-          <button id="brand-check-btn" class="btn btn-secondary whitespace-nowrap" style="flex:1;justify-content:center;">Check</button>
-          <button id="brand-check-export-btn" class="btn btn-secondary text-xs hidden" style="white-space:nowrap;">Download CSV</button>
-        </div>
-
-        <div id="brand-check-progress" class="hidden" style="font-size:11px;color:#94a3b8;margin-top:8px;"></div>
-
-        <!-- Single-brand result (kept for the 1-brand case) -->
-        <div id="brand-check-result" class="hidden" style="margin-top:10px;font-size:12px;line-height:1.5;padding:10px 12px;border-radius:8px;"></div>
-
-        <!-- Bulk results table (2+ brands) -->
-        <div id="brand-check-table-wrap" class="hidden" style="margin-top:10px;overflow-x:auto;">
-          <table style="width:100%;border-collapse:collapse;font-size:12px;">
-            <thead>
-              <tr style="text-align:left;color:#94a3b8;border-bottom:1px solid #e2e8f0;">
-                <th style="padding:4px 6px;">Brand</th>
-                <th style="padding:4px 6px;">Verdict</th>
-                <th style="padding:4px 6px;">Detail</th>
-                <th style="padding:4px 6px;">Notes</th>
-              </tr>
-            </thead>
-            <tbody id="brand-check-table-body"></tbody>
-          </table>
-        </div>
-      </div>
-    </div><!-- /tools-tab-brand -->
-
-    <!-- MPN Check -->
-    <div id="tools-tab-mpn" class="hidden" style="flex:1;overflow-y:auto;padding:18px 20px;display:flex;flex-direction:column;gap:16px;">
-      <div>
-        <div class="abbr-section-title" style="margin-bottom:4px;">MPN Check</div>
-        <div style="font-size:11px;color:#94a3b8;margin-bottom:10px;">
-          Look up part numbers straight from the database. An MPN alone isn't unique
-          across manufacturers, so each one needs its manufacturer/brand to match correctly.
-        </div>
-
-        <!-- Manufacturer mode -->
-        <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;flex-wrap:wrap;">
-          <span id="mpn-check-mode-label-one" style="font-size:11px;font-weight:600;color:#1e293b;">One manufacturer for all</span>
-          <label class="toggle-pill">
-            <input type="checkbox" id="mpn-check-mode-multi" />
-            <span class="slider"></span>
-          </label>
-          <span id="mpn-check-mode-label-multi" style="font-size:11px;font-weight:600;color:#94a3b8;">Per line (2nd column)</span>
-        </div>
-
-        <div id="mpn-check-one-wrap" style="margin-bottom:8px;">
-          <input id="mpn-check-one-mfr" type="text" placeholder="Manufacturer / brand for every MPN below"
-            style="width:100%;box-sizing:border-box;font-size:13px;padding:8px 10px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;" />
-        </div>
-
-        <textarea id="mpn-check-input" rows="6"
-          placeholder="1-0425N&#9;Medline&#10;1271&#9;Teleflex&#10;… one per line, MPN then manufacturer (tab, comma, or spaces apart)"
-          style="width:100%;box-sizing:border-box;resize:vertical;font-family:monospace;font-size:12px;padding:10px 12px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;line-height:1.5;"></textarea>
-
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;">
-          <label for="mpn-check-file" class="btn btn-secondary text-xs" style="cursor:pointer;">
-            Upload list…
-          </label>
-          <input id="mpn-check-file" type="file" accept=".txt,.csv" class="hidden" />
-          <span id="mpn-check-count" style="font-size:11px;color:#94a3b8;"></span>
-        </div>
-
-        <!-- What to find -->
-        <div style="margin-top:14px;">
-          <div class="abbr-section-title" style="margin-bottom:6px;">Find</div>
-          <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;padding:10px 12px;border:1px solid #e2e8f0;border-radius:8px;">
-            <div>
-              <div style="font-size:13px;font-weight:600;color:#1e293b;">Qty / Case</div>
-              <div style="font-size:11px;color:#94a3b8;">From AccessGUDID: Qty/Case = count at the highest sub-case packaging tier (e.g. 6 boxes/case); EA/Case = total individual units per case (e.g. 24).</div>
-            </div>
-            <label class="toggle-pill"><input type="checkbox" id="mpn-check-opt-qty" checked /><span class="slider"></span></label>
-          </label>
-        </div>
-
-        <!-- AI web-search fallback (separate option, opt-in) -->
-        <div style="margin-top:8px;">
-          <label style="display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;padding:10px 12px;border:1px solid #e2e8f0;border-radius:8px;">
-            <div>
-              <div style="font-size:13px;font-weight:600;color:#1e293b;">Search the web with AI</div>
-              <div style="font-size:11px;color:#94a3b8;">For anything the database can't answer, ask an LLM to verify the answer from the web. Slower &mdash; runs as a second pass.</div>
-            </div>
-            <label class="toggle-pill"><input type="checkbox" id="mpn-check-opt-ai" /><span class="slider"></span></label>
-          </label>
-        </div>
-
-        <div style="display:flex;gap:8px;margin-top:12px;">
-          <button id="mpn-check-btn" class="btn btn-primary" style="flex:1;justify-content:center;">Check</button>
-          <button id="mpn-check-export-btn" class="btn btn-secondary text-xs hidden" style="white-space:nowrap;">Download CSV</button>
-        </div>
-
-        <div id="mpn-check-progress" class="hidden" style="font-size:11px;color:#94a3b8;margin-top:8px;"></div>
-        <div id="mpn-check-sync-status" style="font-size:10px;color:#cbd5e1;margin-top:4px;"></div>
-
-        <div id="mpn-check-table-wrap" class="hidden" style="margin-top:10px;overflow-x:auto;">
-          <table style="width:100%;border-collapse:collapse;font-size:12px;">
-            <thead>
-              <tr style="text-align:left;color:#94a3b8;border-bottom:1px solid #e2e8f0;">
-                <th style="padding:4px 6px;">MPN</th>
-                <th style="padding:4px 6px;">Manufacturer</th>
-                <th style="padding:4px 6px;">Qty / Case</th>
-                <th style="padding:4px 6px;">EA / Case</th>
-                <th style="padding:4px 6px;">Note</th>
-              </tr>
-            </thead>
-            <tbody id="mpn-check-table-body"></tbody>
-          </table>
-        </div>
-      </div>
-    </div><!-- /tools-tab-mpn -->
-
-    <div id="tools-tab-quicksearch" class="hidden" style="flex:1;overflow-y:auto;padding:18px 20px;display:flex;flex-direction:column;gap:16px;">
-
-      <!-- Search form card -->
-      <div class="card qs-form-card">
-        <div style="padding: 20px 20px 18px;">
-
-          <!-- Identifier fields (multi-tag inputs) -->
-          <div class="qs-field-group mb-4">
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;flex-wrap:wrap;gap:6px;">
-              <div class="qs-field-group-label" style="margin-bottom:0;">Identifiers</div>
-              <span style="font-size:11px;color:#94a3b8;">Press <kbd style="padding:1px 5px;border-radius:4px;background:#f1f5f9;border:1px solid #e2e8f0;font-size:10px;">Enter</kbd> or <kbd style="padding:1px 5px;border-radius:4px;background:#f1f5f9;border:1px solid #e2e8f0;font-size:10px;">,</kbd> to add multiple</span>
-            </div>
-            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px 16px;">
-              <div>
-                <label class="block text-xs font-semibold mb-1" style="color: #64748b;">UPC / EAN / Barcode</label>
-                <div class="tag-input-wrap" id="qs-upc-wrap" onclick="document.getElementById('qs-upc').focus()">
-                  <input id="qs-upc" class="tag-input-inner" type="text" autocomplete="off" placeholder="e.g. 012345678901…">
-                </div>
-              </div>
-              <div>
-                <label class="block text-xs font-semibold mb-1" style="color: #64748b;">Item ID / MPN / SKU</label>
-                <div class="tag-input-wrap" id="qs-itemid-wrap" onclick="document.getElementById('qs-itemid').focus()">
-                  <input id="qs-itemid" class="tag-input-inner" type="text" autocomplete="off" placeholder="e.g. ASL02…">
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Context fields -->
-          <div class="qs-field-group mb-4">
-            <div class="qs-field-group-label">Context (single search)</div>
-            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px 16px;">
-              <div>
-                <label class="block text-xs font-semibold mb-1" style="color: #64748b;">Product Title</label>
-                <input id="qs-title" type="text" class="input-field" placeholder="e.g. DawnMist 2 oz After Shave Lotion">
-              </div>
-              <div>
-                <label class="block text-xs font-semibold mb-1" style="color: #64748b;">Brand</label>
-                <input id="qs-brand" type="text" class="input-field" placeholder="e.g. DawnMist">
-              </div>
-            </div>
-          </div>
-
-          <!-- Options row -->
-          <div style="display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap;">
-            <div>
-              <label class="block text-xs font-semibold mb-2" style="color: #64748b;">Vetting Mode</label>
-              <div style="display: flex; gap: 6px; background: var(--grey-100, #eef0f4); border-radius: 22px; padding: 3px;">
-                <button id="qs-mode-cpg" class="qs-mode-btn active" data-mode="cpg">CPG</button>
-                <button id="qs-mode-medical" class="qs-mode-btn" data-mode="medical">Medical</button>
-              </div>
-            </div>
-            <div style="flex: 1; min-width: 100px; max-width: 140px;">
-              <label class="block text-xs font-semibold mb-1" style="color: #64748b;">Min BSR</label>
-              <input id="qs-min-rank" type="number" class="input-field w-full" placeholder="0 = no floor" min="0">
-            </div>
-            <div style="flex: 1; min-width: 100px; max-width: 140px;">
-              <label class="block text-xs font-semibold mb-1" style="color: #64748b;">Max BSR</label>
-              <input id="qs-max-rank" type="number" class="input-field w-full" placeholder="0 = no cap" min="0">
-            </div>
-            <div style="flex: 1; min-width: 200px; max-width: 280px;">
-              <label class="block text-xs font-semibold mb-1" style="color: #64748b;" for="qs-scoring-method">Scoring method</label>
-              <select id="qs-scoring-method" class="input-field w-full">
-                <option value="weighted">Weighted</option>
-                <option value="cascade">Cascade</option>
-                <option value="classifier">Classifier</option>
-                <option value="old">Old scorer</option>
-              </select>
-              <div id="qs-scoring-method-help" class="text-xs mt-1" style="color:#6b7480;line-height:1.4;"></div>
-            </div>
-          </div>
-          <div style="display:flex;gap:10px;align-items:center;justify-content:flex-end;margin-top:14px;flex-wrap:wrap;">
-            <span id="qs-status-text" class="text-xs hidden" style="color: #6b7480;"></span>
-            <button id="qs-clear-btn" class="btn btn-secondary">Clear</button>
-            <button id="qs-search-btn" class="btn btn-primary" style="min-width: 145px; gap: 7px; justify-content:center;">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-              Search Amazon
-            </button>
-          </div>
-
-        </div>
-      </div>
-
-      <!-- Results area -->
-      <div id="qs-results-area" class="hidden">
-
-        <!-- Summary bar -->
-        <div class="flex items-center justify-between mb-3" style="flex-wrap:wrap;gap:8px;">
-          <div id="qs-results-summary" class="text-sm font-semibold" style="color: var(--purple-800);"></div>
-          <div style="display: flex; gap: 6px; background: var(--grey-100, #eef0f4); border-radius: 22px; padding: 3px;">
-            <button id="qs-filter-all"          class="qs-filter-btn active" data-filter="all">All</button>
-            <button id="qs-filter-verified"     class="qs-filter-btn" data-filter="verified">Verified</button>
-            <button id="qs-filter-review"       class="qs-filter-btn" data-filter="review">Review</button>
-            <button id="qs-filter-not_approved" class="qs-filter-btn" data-filter="not_approved">Not Approved</button>
-          </div>
-        </div>
-
-        <!-- Results table -->
-        <div class="card">
-          <div style="overflow-x: auto;">
-            <table class="results-table" style="width: 100%;">
-              <thead>
-                <tr>
-                  <th style="width: 80px;">Score</th>
-                  <th style="width: 100px;">Verdict</th>
-                  <th style="width: 120px;">ASIN</th>
-                  <th>Amazon Title</th>
-                  <th style="width: 100px;">BSR</th>
-                  <th style="width: 130px;">Category</th>
-                  <th style="width: 120px;">UPC</th>
-                  <th style="width: 110px;">MPN</th>
-                  <th style="width: 90px;">Source</th>
-                  <th style="width: 130px;">Price &amp; Storage</th>
-                  <th id="qs-th-query" style="width: 110px;" class="hidden">Query</th>
-                </tr>
-              </thead>
-              <tbody id="qs-results-tbody"></tbody>
-            </table>
-          </div>
-        </div>
-
-      </div>
-
-      <!-- Empty / idle state -->
-      <div id="qs-empty-state" class="text-center" style="padding: 40px 0; color: #94a3b8;">
-        <div style="width: 56px; height: 56px; border-radius: 50%; background: var(--purple-50, #f4f0ff); display: flex; align-items: center; justify-content: center; margin: 0 auto 14px;">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--purple-400, #8b76e5)" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-        </div>
-        <div class="text-sm font-semibold" style="color: #475569; margin-bottom: 4px;">Ready to search</div>
-        <div class="text-xs" style="color: #94a3b8;">Fill in at least one field above and click <strong style="color: var(--purple-600);">Search Amazon</strong>.</div>
-      </div>
-
-    </div><!-- /tools-tab-quicksearch -->
-
-    <div id="tools-tab-po" class="hidden" style="flex:1;overflow-y:auto;padding:18px 20px;display:flex;flex-direction:column;gap:16px;">
-
-      <!-- ===== Status — watched/sent counts + a manual refresh. Pinned to the -->
-      <!-- top per user request. Default/tool-wide recipients were removed -->
-      <!-- (2026-10-15) — every Add-PO submission now requires its own. -->
-      <div id="poa-automation-card"></div>
-
-      <!-- ===== Analyze a PO (on-demand): runs right now, independent of the -->
-      <!-- day-before-ETA automation below. -->
-      <div class="card" style="padding:16px;">
-        <div class="abbr-section-title" style="margin-bottom:4px;">Analyze a PO</div>
-        <div style="font-size:11px;color:#94a3b8;margin-bottom:10px;">
-          Runs immediately — separate from the automated day-before-ETA emails.
-        </div>
-        <input id="poa-input" type="text" placeholder="49932 or 49932, 49933"
-          style="width:100%;box-sizing:border-box;font-size:13px;padding:10px 12px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;margin-bottom:10px;" />
-        <div style="display:flex;gap:8px;align-items:center;">
-          <button id="poa-run" class="btn btn-primary" style="flex:1;justify-content:center;">Run analysis</button>
-          <button id="poa-download" class="btn btn-secondary hidden" style="flex:1;justify-content:center;">Download report</button>
-        </div>
-        <div id="poa-progress" class="hidden" style="margin-top:10px;font-size:12px;color:#6b7480;"></div>
-        <div id="poa-error" class="hidden" style="margin-top:10px;font-size:12px;color:#dc2626;"></div>
-        <div id="poa-skipped" class="hidden" style="margin-top:10px;font-size:12px;color:#b45309;"></div>
-      </div>
-
-      <!-- ===== Add PO: adds to the automation's watchlist; a recipient is -->
-      <!-- required (no tool-wide fallback). -->
-      <div class="card" style="padding:16px;">
-        <div class="abbr-section-title" style="margin-bottom:4px;">Add PO</div>
-        <div style="font-size:11px;color:#94a3b8;margin-bottom:10px;">
-          PO number(s), comma-separated. A recipient is required.
-        </div>
-        <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;">
-          <input id="poa-watch-input" type="text" placeholder="49932, 49933"
-            style="flex:1;box-sizing:border-box;font-size:13px;padding:10px 12px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;" />
-          <button id="poa-watch-recip-btn" type="button" class="btn btn-secondary" style="flex:1;justify-content:space-between;white-space:nowrap;">
-            <span id="poa-watch-recip-label">Choose recipient</span>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
-          </button>
-        </div>
-        <button id="poa-watch-add" class="btn btn-primary" style="width:100%;justify-content:center;">Add</button>
-      </div>
-
-      <!-- ===== Awaiting Analysis — PO # + vendor; hover a row for the full -->
-      <!-- detail (description of goods, amount, recipients). -->
-      <div class="card" style="padding:16px;">
-        <div class="abbr-section-title" style="margin-bottom:10px;">Awaiting Analysis</div>
-        <div id="poa-awaiting-list" style="display:flex;flex-direction:column;gap:6px;"></div>
-      </div>
-
-      <!-- ===== Archive — POs already analyzed; download the report that was -->
-      <!-- generated and emailed. -->
-      <div class="card" style="padding:16px;">
-        <div class="abbr-section-title" style="margin-bottom:10px;">Archive</div>
-        <div id="poa-archive-list" style="display:flex;flex-direction:column;gap:6px;"></div>
-      </div>
-
-    </div><!-- /tools-tab-po -->
-
-    <div id="tools-tab-seller" class="hidden" style="flex:1;overflow-y:auto;padding:18px 20px;display:flex;flex-direction:column;gap:16px;">
-
-      <!-- ===== Seller Analytics: look up a seller's identity and run the same -->
-      <!-- Offer Analytics breakdown against their full Amazon catalog, in one go. -->
-      <div class="card" style="padding:18px;">
-        <div class="abbr-section-title" style="margin-bottom:4px;">Seller Analytics</div>
-        <div style="font-size:11px;color:#94a3b8;margin-bottom:10px;">
-          Amazon Seller ID (e.g. AC1LRL2P9US2W) — found in a storefront URL's <code>seller=</code> parameter. For every ASIN we already carry (a Main SKU exists in SellerCloud), Product Cost is the real latest PO cost; for everything else it's a <strong>target price</strong> — the most we could pay and still clear the ROI below.
-        </div>
-        <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;">
-          <div style="flex:2;min-width:200px;">
-            <label style="display:block;font-size:11px;font-weight:600;color:#6b7480;margin-bottom:4px;">Seller ID</label>
-            <input id="sa-seller-input" type="text" placeholder="AC1LRL2P9US2W"
-              style="width:100%;box-sizing:border-box;font-size:13px;padding:10px 12px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;" />
-          </div>
-          <div style="flex:1;min-width:120px;">
-            <label style="display:block;font-size:11px;font-weight:600;color:#6b7480;margin-bottom:4px;">Target ROI %</label>
-            <input id="sa-roi-input" type="number" value="30" min="1" max="500" step="1"
-              style="width:100%;box-sizing:border-box;font-size:13px;padding:9px 12px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;" />
-          </div>
-          <button id="sa-run-btn" class="btn btn-primary" style="white-space:nowrap;">Run Analysis</button>
-        </div>
-        <div id="sa-lookup-result" class="hidden" style="margin-top:12px;font-size:12px;color:#334155;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:10px 12px;"></div>
-        <div id="sa-progress" class="hidden" style="margin-top:12px;font-size:12px;color:#6b7480;"></div>
-        <div id="sa-error" class="hidden" style="margin-top:12px;font-size:12px;color:#dc2626;"></div>
-        <button id="sa-download-btn" class="btn btn-secondary hidden" style="width:100%;justify-content:center;margin-top:12px;">Download report</button>
-      </div>
-
-    </div><!-- /tools-tab-seller -->
-
-    <div id="tools-tab-competitor" class="hidden" style="flex:1;overflow-y:auto;padding:18px 20px;display:flex;flex-direction:column;gap:16px;">
-      <!-- ===== Competitor Analysis (2026-11-03): same item, other brands -> market size, -->
-      <!-- price per unit, units/revenue, brands, Buy Box sellers. services/competitor_analysis.py -->
-      <div class="card" style="padding:18px;">
-        <div class="abbr-section-title" style="margin-bottom:4px;">Competitor Analysis</div>
-        <div style="font-size:11px;color:#94a3b8;margin-bottom:10px;">
-          Describe our product (it doesn't need to be on Amazon yet). Every Amazon listing of the <strong>same item from other brands</strong> is found (Amazon search + Keepa), sorted by AI into <strong>exact</strong> matches and <strong>close</strong> variants, and sized up: units &amp; revenue per month, price per unit (avg / median / lowest), sales rank, brands and Buy Box sellers. Takes ~5–15 min per product.
-        </div>
-        <div style="display:flex;gap:12px;flex-wrap:wrap;">
-          <div style="flex:3;min-width:260px;">
-            <label style="display:block;font-size:11px;font-weight:600;color:#6b7480;margin-bottom:4px;">Product description</label>
-            <input id="ca-desc" type="text" placeholder="3 inch paring knife, single knife" style="width:100%;box-sizing:border-box;font-size:13px;padding:9px 12px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;" />
-          </div>
-          <div style="flex:1;min-width:130px;">
-            <label style="display:block;font-size:11px;font-weight:600;color:#6b7480;margin-bottom:4px;">Our ASIN (optional)</label>
-            <input id="ca-asin" type="text" placeholder="B0…" style="width:100%;box-sizing:border-box;font-size:13px;padding:9px 12px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;" />
-          </div>
-          <div style="flex:1;min-width:110px;">
-            <label style="display:block;font-size:11px;font-weight:600;color:#6b7480;margin-bottom:4px;">Our price / unit (optional)</label>
-            <input id="ca-price" type="number" min="0" step="0.01" placeholder="12.99" style="width:100%;box-sizing:border-box;font-size:13px;padding:9px 12px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;" />
-          </div>
-        </div>
-        <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-top:10px;">
-          <div style="flex:3;min-width:260px;">
-            <label style="display:block;font-size:11px;font-weight:600;color:#6b7480;margin-bottom:4px;">Extra search phrases (optional, comma-separated)</label>
-            <input id="ca-terms" type="text" placeholder='3" paring knife, small kitchen knife' style="width:100%;box-sizing:border-box;font-size:13px;padding:9px 12px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;" />
-          </div>
-          <button id="ca-run-btn" class="btn btn-primary" style="white-space:nowrap;">Run Analysis</button>
-        </div>
-        <div style="margin-top:14px;padding-top:12px;border-top:1px dashed #e2e8f0;display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:12px;color:#6b7480;">
-          <span><strong>Bulk:</strong> one product per row (Description, Our ASIN, Our Price, Extra Search Terms), max 50.</span>
-          <a href="/api/competitor-analysis/template" style="color:var(--brand-600,#2563eb);">Download template</a>
-          <input id="ca-bulk-file" type="file" accept=".xlsx,.xls,.csv" style="font-size:12px;" />
-          <button id="ca-bulk-btn" class="btn btn-secondary" style="white-space:nowrap;">Run Bulk</button>
-        </div>
-        <div id="ca-progress" class="hidden" style="margin-top:12px;font-size:12px;color:#6b7480;"></div>
-        <div id="ca-error" class="hidden" style="margin-top:12px;font-size:12px;color:#dc2626;"></div>
-        <div style="display:flex;gap:8px;margin-top:12px;">
-          <button id="ca-download-btn" class="btn btn-secondary hidden" style="flex:1;justify-content:center;">Download report</button>
-          <button id="ca-cancel-btn" class="btn btn-secondary hidden" style="justify-content:center;">Cancel</button>
-        </div>
-      </div>
-      <div id="ca-summary" class="hidden" style="display:flex;flex-direction:column;gap:12px;"></div>
-    </div><!-- /tools-tab-competitor -->
-
-  </div><!-- /#tools-panel -->
 
   <!-- ==================== Universal Library side panel ==================== -->
   <div id="abbr-panel" class="side-panel side-panel-wide">
@@ -3328,7 +3321,7 @@
   <!-- Each script exactly once: a second app.js / create_po.js tag runs the whole app twice
        (two click handlers per button, e.g. two runs created per "Start run"). -->
   <script src="https://unpkg.com/@lottiefiles/lottie-player@2.0.8/dist/lottie-player.js"></script>
-  <script src="/static/app.js?v=85"></script>
+  <script src="/static/app.js?v=86"></script>
   <script src="/static/families.js?v=10"></script>
   <script src="/static/create_po.js?v=28"></script>
 </body>

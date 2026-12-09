@@ -557,29 +557,22 @@ html, body {
   display: flex; align-items: center; justify-content: space-between;
 }
 
-/* ---------- Toolbox panel — dedicated look (scoped to #tools-panel so the --
-   Library/Settings panels, which share .side-panel, are unaffected) --------- */
-
-/* A touch of spring in the slide-in, just for this one panel. */
-.tools-panel.open { transition: transform 320ms cubic-bezier(0.34, 1.15, 0.64, 1); }
-
-.tools-panel-header {
-  background: linear-gradient(135deg, var(--purple-50, #f4f0ff) 0%, #fff 65%);
-  border-bottom: 1px solid var(--purple-100, #ece6fb);
-  padding: 19px 20px;
+/* ---------- Toolbox page (#view-tools) ------------------------------------
+   A full page since 2026-12-09 (was the #tools-panel slide-in). The tools
+   are single-column forms built for a ~560px panel, so they keep a limited
+   width instead of stretching across the whole main area. Panes that have no
+   cards of their own (ASIN / Brand / MPN Check) get one (.tools-pane-card);
+   the others already lay out their own cards. */
+.tools-page-body {
+  padding: 20px 24px 40px;
 }
-.tools-panel-header-icon {
-  width: 38px; height: 38px; border-radius: 11px; flex: none;
-  background: linear-gradient(135deg, var(--purple-500), var(--purple-400));
+.tools-pane { max-width: 920px; }
+.tools-pane-card {
+  background: #fff;
+  border: 1px solid var(--grey-100);
+  border-radius: 16px;
   box-shadow: var(--shadow-card);
-  display: flex; align-items: center; justify-content: center;
-  color: #fff;
-}
-.tools-panel-title {
-  font-weight: 700; font-size: 15px; color: var(--navy-800); letter-spacing: -0.01em;
-}
-.tools-panel-subtitle {
-  font-size: 11.5px; color: #8089a0; margin-top: 2px; line-height: 1.4;
+  padding: 22px 24px;
 }
 
 /* Icon + label pill tabs, replacing the plain underline style for the
@@ -766,7 +759,8 @@ html, body {
    scrollbar-track's own margin) so it reads as floating inside the strip
    rather than spanning it edge-to-edge. Scoped to .tools-tab-bar via a
    compound selector so the Library panel's own tab-bar scrollbar (still
-   plain .lib-type-tabs) is untouched.
+   plain .lib-type-tabs) is untouched. (Since 2026-12-09 the only side panel
+   using .tools-tab-bar is Settings; the Toolbox page overrides this below.)
 */
 .tools-tab-bar.lib-type-tabs { padding-bottom: 16px; }
 .tools-tab-bar.lib-type-tabs::-webkit-scrollbar { height: 8px; }
@@ -793,6 +787,14 @@ html, body {
 .tools-tab-bar.lib-type-tabs {
   -webkit-mask-image: linear-gradient(to right, transparent 0, #000 28px, #000 calc(100% - 28px), transparent 100%);
   mask-image: linear-gradient(to right, transparent 0, #000 28px, #000 calc(100% - 28px), transparent 100%);
+}
+
+/* Toolbox PAGE (#view-tools, 2026-12-09): the pills wrap onto a second line
+   on a narrow window instead of scrolling sideways, so no edge fade and the
+   same 12px bottom padding as the Reports page's bar. */
+#view-tools .tools-tab-bar.lib-type-tabs {
+  flex-wrap: wrap; overflow-x: visible; padding-bottom: 12px;
+  -webkit-mask-image: none; mask-image: none;
 }
 
 /* ---------- Abbreviation library rework ----------------------------- */

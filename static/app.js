@@ -620,6 +620,7 @@
       "walmart-catalog": $("#view-walmart-catalog"),
       "marketplace-blacklist": $("#view-marketplace-blacklist"),
       "reports":        $("#view-reports"),
+      "tools":          $("#view-tools"),
     };
 
     // Views that are never shown directly via switchView (only via openXxxDetail)
@@ -651,6 +652,7 @@
     if (view === "vendor-offers") initVendorOffers();
     if (view === "marketplace-blacklist") initMarketplaceBlacklist();
     if (view === "walmart-catalog" && typeof _refreshWalmartStatus === "function") _refreshWalmartStatus();
+    if (view === "tools") _onToolsViewShown();
     if (view === "reports") {
       if (typeof _loadReportsPoPnlFilters === "function") _loadReportsPoPnlFilters();
       if (typeof _loadReportsPoPnl === "function") _loadReportsPoPnl();
@@ -8745,12 +8747,15 @@
   // consecutive failures, and say so when we do.
   const _TOOLS_POLL_MAX_FAILS = 5;
 
-  // ── Open / close ──────────────────────────────────────────────────────────
-  $("#open-tools-btn")?.addEventListener("click", () => {
-    _openPanel("tools-panel");
+  // ── Shown ─────────────────────────────────────────────────────────────────
+  // The Toolbox is a full page (switchView("tools")) since 2026-12-09; before
+  // that it was the #tools-panel slide-in. Entering it re-syncs the store note
+  // and the open sub-tab (PO Analytics / MPN Check refresh their own status).
+  function _onToolsViewShown() {
     _refreshEligStoreStatus();
-  });
-  $("#tools-close")?.addEventListener("click", () => _closeActivePanel());
+    const active = $("#view-tools .lib-type-tab.active");
+    if (active && active.dataset.toolsTab !== "asin") _switchToolsTab(active.dataset.toolsTab);
+  }
 
   // ========================================================================
   //  Reports view — PO P&L is dashboard #1; more register their own
@@ -9015,7 +9020,7 @@
 
   // Toolbox sub-tabs: ASIN Check / Brand Check / MPN Check / Quick Search / PO Analytics
   function _switchToolsTab(tab) {
-    $$("#tools-panel .lib-type-tab").forEach(t => t.classList.toggle("active", t.dataset.toolsTab === tab));
+    $$("#view-tools .lib-type-tab").forEach(t => t.classList.toggle("active", t.dataset.toolsTab === tab));
     $("#tools-tab-asin")?.classList.toggle("hidden", tab !== "asin");
     $("#tools-tab-brand")?.classList.toggle("hidden", tab !== "brand");
     $("#tools-tab-mpn")?.classList.toggle("hidden", tab !== "mpn");
@@ -9033,7 +9038,7 @@
       if (typeof loadAutomationSettings === "function") loadAutomationSettings();
     }
   }
-  $$("#tools-panel .lib-type-tab").forEach(tab => {
+  $$("#view-tools .lib-type-tab").forEach(tab => {
     tab.addEventListener("click", () => _switchToolsTab(tab.dataset.toolsTab));
   });
 
