@@ -77,7 +77,13 @@ _SYSTEM = (
     "confident they match, so only reject on CLEAR, UNAMBIGUOUS mismatches.\n"
     "Each candidate may also include a Description and bullet points (•) from the "
     "Amazon listing — use these to verify product type, ingredients, size, scent, "
-    "and other details that are often absent from the title alone.\n\n"
+    "and other details that are often absent from the title alone.\n"
+    "SIZE RULE: judge size ONLY from the two titles and the size attribute. Descriptions "
+    "and bullet points often list EVERY size the product family comes in ('available in "
+    "25mm, 32mm, 41mm') \u2014 a size found there that differs from the title is a size "
+    "RANGE, never a mismatch. When the vendor title and the Amazon title state the same "
+    "size, the size matches; never reject on a different size taken from the description "
+    "or bullets.\n\n"
     "Rules:\n"
     "- Brand identification (most important rule):\n"
     "  1. Use 'extracted_brand' when provided — it was parsed from the vendor title and is "
@@ -248,7 +254,18 @@ def _is_permanent_ai_error(exc: Exception) -> bool:
     return getattr(exc, "status_code", None) in (400, 401, 403)
 
 
-def _call_claude(client, source: dict, batch: list[dict]) -> list[dict]:
+def _cost(run_id, provider: str, model: str, resp) -> None:
+    try:
+        from services.analytics.ai_cost import record
+        u = getattr(resp, "usage", None)
+        t_in = int(getattr(u, "input_tokens", 0) or getattr(u, "prompt_tokens", 0) or 0)
+        t_out = int(getattr(u, "output_tokens", 0) or getattr(u, "completion_tokens", 0) or 0)
+        record(run_id, "AI audit", provider, model, t_in, t_out)
+    except Exception:  # noqa: BLE001 - the ledger must never break a batch
+        pass
+
+
+def _call_claude(client, source: dict, batch: list[dict], run_id=0) -> list[dict]:
     msg     = _build_user_msg(source, batch)
     retries = 3
     for attempt in range(retries):
@@ -259,6 +276,7 @@ def _call_claude(client, source: dict, batch: list[dict]) -> list[dict]:
                 system=_SYSTEM,
                 messages=[{"role": "user", "content": msg}],
             )
+            _cost(run_id, "anthropic", "claude-sonnet-4-6", resp)
             raw    = resp.content[0].text if resp.content else "{}"
             parsed = _extract_json(raw)
             items  = parsed.get("results") or []
@@ -287,7 +305,7 @@ def _call_claude(client, source: dict, batch: list[dict]) -> list[dict]:
     return _error_batch(batch)
 
 
-def _call_openai(client, source: dict, batch: list[dict]) -> list[dict]:
+def _call_openai(client, source: dict, batch: list[dict], run_id=0) -> list[dict]:
     msg    = _build_user_msg(source, batch)
     retries = 3
     for attempt in range(retries):
@@ -301,6 +319,7 @@ def _call_openai(client, source: dict, batch: list[dict]) -> list[dict]:
                 response_format={"type": "json_object"},
                 temperature=0,
             )
+            _cost(run_id, "openai", "gpt-4o-mini", resp)
             raw    = resp.choices[0].message.content or "{}"
             parsed = json.loads(raw)
             items  = parsed.get("results") or []
@@ -433,12 +452,12 @@ def _pipeline(run_id: int, verdict_filter: str) -> None:
 
         def _call_batch(client_, src: dict, batch: list[dict]) -> list[dict]:
             if not use_claude:
-                return _call_openai(client_, src, batch)
+                return _call_openai(client_, src, batch, run_id)
             if _fallback["claude_dead"]:
                 oa = _get_openai_fallback()
-                return _call_openai(oa, src, batch) if oa else _error_batch(batch)
+                return _call_openai(oa, src, batch, run_id) if oa else _error_batch(batch)
             try:
-                return _call_claude(client_, src, batch)
+                return _call_claude(client_, src, batch, run_id)
             except PermanentAIError as exc:
                 oa = _get_openai_fallback()
                 with _fallback_lock:
@@ -448,7 +467,7 @@ def _pipeline(run_id: int, verdict_filter: str) -> None:
                     log.warning("[ai_check] run %s: Claude unavailable (%s) — "
                                "switching this run to OpenAI fallback%s",
                                run_id, exc, "" if oa else " (not configured — results will be marked uncertain)")
-                return _call_openai(oa, src, batch) if oa else _error_batch(batch)
+                return _call_openai(oa, src, batch, run_id) if oa else _error_batch(batch)
 
         # ---- load data -------------------------------------------------- #
         with database._connect() as conn:

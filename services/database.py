@@ -328,6 +328,43 @@ def init_db() -> None:
                            ("post_ai_message", "TEXT")):
             if not _column_exists(conn, "analytics_runs", _col):
                 conn.execute(f"ALTER TABLE analytics_runs ADD COLUMN {_col} {_ddl}")
+        # additive migration — AI image check of approvals (services/analytics/vision_check.py, 2026-12-02):
+        # per-run progress, per-candidate answer, and a per-listing cache so a photo is never paid for twice
+        for _col, _ddl in (("image_check_status", "TEXT"), ("image_check_done", "INTEGER DEFAULT 0"),
+                           ("image_check_total", "INTEGER DEFAULT 0")):
+            if not _column_exists(conn, "analytics_runs", _col):
+                conn.execute(f"ALTER TABLE analytics_runs ADD COLUMN {_col} {_ddl}")
+        for _col in ("image_verdict", "image_reason"):
+            if not _column_exists(conn, "analytics_candidates", _col):
+                conn.execute(f"ALTER TABLE analytics_candidates ADD COLUMN {_col} TEXT")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS vision_cache ("
+            " asin TEXT NOT NULL, prompt_hash TEXT NOT NULL,"
+            " verdict TEXT, reason TEXT, model TEXT,"
+            " created_at TEXT DEFAULT CURRENT_TIMESTAMP,"
+            " PRIMARY KEY (asin, prompt_hash))"
+        )
+        # one ledger for what the AI actually cost, every step and provider (ai_cost.py, 2026-12-08)
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS ai_cost ("
+            " id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER, step TEXT, provider TEXT,"
+            " model TEXT, tokens_in INTEGER, tokens_out INTEGER, cost_usd REAL,"
+            " created_at TEXT DEFAULT CURRENT_TIMESTAMP)"
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_cost_run ON ai_cost (run_id)")
+        # a photo link's fingerprint, so a known photo is never re-downloaded (vision_check/images.py)
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS vision_url_fp ("
+            " url_hash TEXT PRIMARY KEY, fingerprint TEXT,"
+            " created_at TEXT DEFAULT CURRENT_TIMESTAMP)"
+        )
+        # the photo-fingerprint cache: the same photos + the same question answered once,
+        # whatever ASIN they hang on (vision_check/cache.py, 2026-12-04)
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS vision_fp_cache ("
+            " fp_key TEXT PRIMARY KEY, verdict TEXT, reason TEXT, model TEXT,"
+            " created_at TEXT DEFAULT CURRENT_TIMESTAMP)"
+        )
 
         # additive migration — brand column/text saved at wizard time for rescore pre-population
         if not _column_exists(conn, "analytics_runs", "brand_col"):

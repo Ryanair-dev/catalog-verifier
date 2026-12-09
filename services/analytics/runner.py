@@ -291,6 +291,8 @@ def normalize_amazon_item(raw: dict) -> dict:
     best_rank, best_rank_category, all_ranks = _extract_sales_rank(raw)
     parent_asin, variation_theme = _variation_info(raw)
 
+    from services.analytics.vision_check import listing_image_urls
+
     return {
         "asin": asin,
         "title": summary.get("itemName") or _attr_str("item_name"),
@@ -306,6 +308,9 @@ def normalize_amazon_item(raw: dict) -> dict:
         "ean": eans[0] if eans else "",
         "gtin": gtin_val,
         "parent_asin": parent_asin,           # Amazon's variation family ('' = none / not fetched)
+        # Up to 3 listing photo links, MAIN first (2026-12-02): row thumbnails + the AI image check.
+        # Empty for records fetched before this change — a new search fills them.
+        "images": listing_image_urls(raw),
         "variation_theme": variation_theme,   # e.g. "SIZE/COLOR"
         "description": description,
         "bullet_points": bullets,
@@ -745,7 +750,7 @@ def _audit_run_approvals(
 
     if not pending:
         return 0
-    auditor = create_approval_auditor()
+    auditor = create_approval_auditor(run_id)       # the cost ledger ties its calls to this run
     audited = 0
     if progress_cb:
         progress_cb(0, len(pending))
@@ -939,7 +944,9 @@ def _tier1_upc(
                id_type="EAN".  Vendor exports sometimes supply the EAN-13 (not
                the UPC-A) in the UPC column — Pass 1 would search them as
                id_type="UPC" (wrong type) so they need their own EAN pass.
-      Pass 4 — keyword search for UPCs that got ZERO results from passes 1-3.
+      Pass 4 — keyword search on EVERY UPC string (since 2026-12-08; it used to run only
+               for zero-result UPCs, which hid same-barcode pack listings behind the
+               one "featured" ASIN passes 1-3 returned).
                Two causes of misses: (a) old ASINs (pre-2010, B000/B001/B002
                prefix) whose UPC fields were never registered in SP-API's catalog,
                and (b) SP-API returning only the "featured" ASIN when multiple
@@ -1037,7 +1044,11 @@ def _tier1_upc(
     # A keyword search on the raw UPC string uses Amazon's full-text index and
     # recovers both cases.  We search the original (pre-pad) form AND the
     # zero-padded 12-digit form so both `50000765089` and `050000765089` are tried.
-    missed_rows = [r for r in rows if r.upc and r.row_idx not in out]
+    # EVERY UPC goes through the keyword pass (2026-12-08, Cencora): the identifier search
+    # returns only the "featured" ASIN when many listings share one barcode, so a pass-1-3
+    # "hit" used to silence pass 4 - and the 8-pack and 12-pack listings carrying the
+    # vendor's OWN barcode stayed invisible. The keyword index returns them all.
+    missed_rows = [r for r in rows if r.upc]
     if missed_rows:
         # Build a deduplicated list of (upc_string, row_idx) pairs to search.
         seen_upc: set[str] = set()
@@ -1050,8 +1061,8 @@ def _tier1_upc(
                     seen_upc.add(u)
                     kw_pairs.append((u, r.row_idx))
 
-        log.info("UPC pass 4 (keyword fallback): %d rows got no results from passes 1-3, "
-                 "searching %d UPC strings as keywords", len(missed_rows), len(kw_pairs))
+        log.info("UPC pass 4 (keyword sweep, all rows): searching %d UPC strings as keywords "
+                 "for %d rows", len(kw_pairs), len(missed_rows))
 
         # Map each UPC string back to all rows that share it (same UPC on multiple rows).
         upc_to_rows: dict[str, list[int]] = {}
@@ -1201,6 +1212,74 @@ def _clean_search_query(text: str) -> str:
     c = _QTY_NOISE_RE.sub(" ", text or "")
     c = re.sub(r"\s*/\s*", " ", c)      # drop orphaned slashes left by pack codes
     return re.sub(r"\s+", " ", c).strip()
+
+
+def _tier4_variations(
+    api: CatalogAPI,
+    candidates_by_row: dict[int, list[tuple[dict, str]]],
+    run_id: int = 0,
+    parents_per_row: int = 4,
+    children_per_row: int = 20,
+) -> dict[int, list[dict]]:
+    """
+    Tier 4 - the humans' trick, automated.  A product page carries a "Size: 1-pack |
+    2-pack | 3-pack" box: Amazon's VARIATION family.  Search results hide most family
+    members (each pack has its own barcode, and a no-offer listing leaves search
+    entirely), but every fetched listing names its parent ASIN, and the parent names
+    ALL its children.  So: take the parents of the candidates found so far, fetch each
+    parent once, fetch the children we have not seen, and let them be scored like any
+    candidate (the pack scoring understands their differing barcodes, 2026-12-08).
+    """
+    out: dict[int, list[dict]] = {}
+    children_of: dict[str, list[str]] = {}       # parent asin -> child asins (shared across rows)
+    fetched: dict[str, dict | None] = {}         # child asin -> normalized item (shared across rows)
+
+    def _children(parent: str) -> list[str]:
+        if parent in children_of:
+            return children_of[parent]
+        kids: list[str] = []
+        try:
+            raw = api.get_by_asin(parent, included_data="relationships,summaries")
+            for group in raw.get("relationships") or []:
+                for rel in (group or {}).get("relationships") or []:
+                    kids.extend(str(a).strip().upper() for a in (rel.get("childAsins") or []))
+        except Exception as exc:  # noqa: BLE001
+            log.info("variation family: parent %s not fetchable (%s)", parent, exc)
+        children_of[parent] = list(dict.fromkeys(kids))
+        return children_of[parent]
+
+    rows = list(candidates_by_row.items())
+    for n, (ri, cands) in enumerate(rows):
+        if run_id and _check_control(run_id):
+            break
+        if run_id:
+            _update_progress(run_id, phase="Tier 4 / pack & size variants", done=n, total=len(rows))
+        seen = {str(it.get("asin") or "").upper() for it, _src in cands}
+        parents = list(dict.fromkeys(
+            p for it, _src in cands
+            for p in [str(it.get("parent_asin") or "").strip().upper()] if p
+        ))[:parents_per_row]
+        added = 0
+        for parent in parents:
+            for child in _children(parent):
+                if added >= children_per_row:
+                    break
+                if not child or child in seen:
+                    continue
+                seen.add(child)
+                if child not in fetched:
+                    try:
+                        fetched[child] = normalize_amazon_item(api.get_by_asin(
+                            child,
+                            included_data="summaries,identifiers,attributes,salesRanks,relationships,images"))
+                    except Exception as exc:  # noqa: BLE001
+                        log.info("variation family: child %s not fetchable (%s)", child, exc)
+                        fetched[child] = None
+                item = fetched[child]
+                if item:
+                    out.setdefault(ri, []).append(item)
+                    added += 1
+    return out
 
 
 def _tier3_title(
@@ -2049,6 +2128,8 @@ def _note_step_crash(run_id: int, step: str, exc: BaseException) -> None:
     """An AI step stopped on an error that is NOT a provider problem (a bug, bad data ...): the run page says so
     too, with the error on hover, instead of staying silent.  A provider problem is already noted by _ai_step."""
     text = f"{type(exc).__module__}.{type(exc).__name__}: {exc}"
+    if exc.__cause__ is not None:        # "cleanup failed for N batches" wraps the provider's own error:
+        text += f" (cause: {type(exc.__cause__).__name__}: {exc.__cause__})"     # classify by the cause too
     if _ai_error_kind(text):
         return
     try:
@@ -2133,21 +2214,36 @@ def _run_pipeline(
         # Claude steps the user ticked: check once that Claude answers at all.  If it cannot (no credits, usage
         # limit, bad key, not reachable) the run page says so at once and those steps are skipped for this run.
         # (the LLM query fallback and approval verifier are run-page actions now, not part of the search)
-        claude_steps = [name for on, name in ((use_ai_reader, "AI title reader"),
-                                              (clean_amazon_titles, "Amazon title cleanup")) if on]
+        claude_steps = [(name, role) for on, name, role in (
+            (use_ai_reader, "AI title reader", "reader"),
+            (clean_amazon_titles, "Amazon title cleanup", "cleanup")) if on]
         if claude_steps:
             _update_progress(run_id, status="Searching", phase="Checking the AI provider (Claude)…")
             problem = _ping_anthropic()
             if problem:
                 kind, provider = _ai_error_kind(problem) or ("not reachable", "Anthropic (Claude)")
                 passing = kind in ("rate limit reached", "provider unavailable")   # may work again in a minute
-                for step in claude_steps:
+                # the title cleanup can run on OpenAI alone (2026-12-03), so a dead Claude does not skip it
+                openai_ready = bool(os.getenv("OPENAI_API_KEY"))
+                for step, role in claude_steps:
+                    if role == "cleanup" and not passing and openai_ready:
+                        continue                      # the cleaner reports "fell back to OpenAI" itself
+                    if role == "reader" and not passing and openai_ready:
+                        _add_ai_notice(run_id, step, "fell back to OpenAI", "Anthropic (Claude)", 1,
+                                       detail=f"Claude did not answer ({problem[:200]}); the title reader "
+                                              "runs on OpenAI for this run.")
+                        continue
                     _add_ai_notice(run_id, step, kind, provider, 1, detail=problem[:300], skipped=not passing)
                 log.warning("Run %s: Claude check failed (%s): %s", run_id, kind, problem[:300])
                 if not passing:
-                    use_ai_reader = use_query_agent = use_llm_verifier = False
-                    clean_amazon_titles = False
-                    _update_progress(run_id, phase=f"Claude: {kind} — continuing without the Claude steps")
+                    use_query_agent = use_llm_verifier = False
+                    if not openai_ready:
+                        use_ai_reader = False
+                    if openai_ready and (clean_amazon_titles or use_ai_reader):
+                        _update_progress(run_id, phase=f"Claude: {kind} — the title steps will use OpenAI")
+                    else:
+                        clean_amazon_titles = False
+                        _update_progress(run_id, phase=f"Claude: {kind} — continuing without the Claude steps")
 
         if ai_clean_titles and not brand_extractor_enabled():
             _add_ai_notice(
@@ -2199,12 +2295,27 @@ def _run_pipeline(
                         phase=f"Cleaning Amazon titles ({done}/{total_titles})",
                     )
 
+                fallback_notes: list = []
                 with _ai_step(run_id, "Amazon title cleanup"):
                     cleaned = clean_titles(
                         titles,
                         progress_cb=_clean_progress,
                         run_id=run_id,
+                        fallback_notes=fallback_notes,
                     )
+                if fallback_notes:
+                    fn = fallback_notes[0]
+                    _add_ai_notice(run_id, "Amazon title cleanup", "fell back to OpenAI",
+                                   "Anthropic (Claude)", count=int(fn.get("batches") or 1),
+                                   detail=f"Claude did not answer ({fn.get('error') or 'no detail'}); "
+                                          f"{fn.get('titles') or '?'} titles were cleaned with OpenAI instead. "
+                                          "Results are unaffected - check why Claude is unreachable "
+                                          "(.env key / provider status).")
+                for items in candidates_by_row.values():
+                    for item, _ in items:
+                        title = (item.get("title") or "").strip()
+                        if title in cleaned:
+                            item["matching_title"] = cleaned[title]
             except Exception as exc:
                 cleaned = getattr(exc, "partial", None) or {}   # PartialCleanup: keep the batches that worked
                 log.exception(
@@ -2274,10 +2385,18 @@ def _run_pipeline(
             with _ai_step(run_id, "AI reads vendor titles"):
                 ai_extracted = extract_brands(
                     original_source_rows, run_id, progress_cb=_extraction_progress,
+                    # the "old" scorer reproduces the old pipeline: the reader runs pure OpenAI
+                    provider="openai" if scoring_method == "old" else None,
                 )
                 for row_idx, fields in ai_extracted.items():
                     extracted_brands.setdefault(row_idx, {}).update(fields)
             _save_extracted_brands(run_id, extracted_brands)
+            from services.analytics.brand_extractor import last_fallback as _kw_fallback
+            if _kw_fallback.get("fallback_calls"):
+                _add_ai_notice(run_id, "AI reads vendor titles", "fell back to OpenAI",
+                               "Anthropic (Claude)", count=int(_kw_fallback["fallback_calls"]),
+                               detail=f"Claude did not answer ({_kw_fallback.get('error') or 'no detail'}); "
+                                      "those batches were read with OpenAI instead.")
             # MERGED with the AI title reader: the keyword step's abbreviation pairs + attributes become the
             # same data_json["ai_unabbrev"] record the reader used to write, so the matcher reads them LAST,
             # exactly as before, with no extra AI call.  Cached results are written too (the record check is
@@ -2287,7 +2406,7 @@ def _run_pipeline(
                     from services.analytics.brand_extractor import PROMPT_VERSION as _kw_prompt_version
                     from services.analytics.brand_extractor import _selected_provider
                     from services.analytics.matching_core.agents.attr_ai import record_from_keyword_extraction
-                    _kw_model = _selected_provider()[1]
+                    _kw_model = _selected_provider("openai" if scoring_method == "old" else None)[1]
                     _rows_by_idx = {r.row_idx: r for r in original_source_rows}
                     for row_idx, fields in ai_extracted.items():
                         r = _rows_by_idx.get(row_idx)
@@ -2412,6 +2531,26 @@ def _run_pipeline(
             if _handle_control():
                 return
  
+        # --- Tier 4: pack & size variants (the product page's "Size" box) -----
+        if "Variants" not in tiers_done and candidates_by_row:
+            _t0 = time.monotonic()
+            _update_progress(run_id, phase="Tier 4 / pack & size variants")
+            tier4 = _tier4_variations(api, candidates_by_row, run_id=run_id)
+            for ri, items in tier4.items():
+                for it in items:
+                    candidates_by_row.setdefault(ri, []).append((it, "Variant"))
+            if tier4:
+                _clean_candidate_titles()
+                _vet_and_store(
+                    run_id, [r for r in source_rows if r.row_idx in tier4],
+                    candidates_by_row, extracted_brands,
+                    max_rank, min_rank, mode, "Scoring pack & size variants", scoring_method,
+                )
+            timings["variants"] = (time.monotonic() - _t0, sum(len(v) for v in tier4.values()))
+            _mark_tier_done(run_id, "Variants")
+            if _handle_control():
+                return
+
         # Sub-brands learned from Amazon: one MPN on a PDI listing AND a Hygea listing -> Hygea is a PDI brand.
         # Pairs learned earlier were already used while scoring; rows that a NEW pair changes are scored again.
         try:
@@ -2499,7 +2638,7 @@ def _run_query_agent_fallback(
     fallback_rows = [row for row in source_rows if not candidates_by_row.get(row.row_idx)]
     if not fallback_rows:
         return {}, set()
-    agent = create_query_agent(get_catalog_api(marketplace))
+    agent = create_query_agent(get_catalog_api(marketplace), run_id=run_id)
     comparison_titles: dict[int, str] = {}
     processed_rows: set[int] = set()
     for row in fallback_rows:

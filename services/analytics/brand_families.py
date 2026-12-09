@@ -452,7 +452,8 @@ def pairs_for_run(run_id: int) -> list[dict]:
                   or (r["parent_key"] in amazon_keys and r["sub_key"] in vendor_keys))
         if label in used:
             in_run = True
-        if r["run_id"] == run_id or in_run:
+        manual = ("source" in r.keys() and r["source"] == "manual")
+        if r["run_id"] == run_id or in_run or manual:
             out.append({
                 "sub_brand": r["sub_brand"], "parent_brand": r["parent_brand"],
                 "sub_key": r["sub_key"], "parent_key": r["parent_key"], "status": r["status"],
@@ -460,8 +461,37 @@ def pairs_for_run(run_id: int) -> list[dict]:
                 "learned_in_run": r["run_id"], "used_in_this_run": in_run,
                 "source": (r["source"] if "source" in r.keys() else None) or "amazon",
                 "note": (r["note"] if "note" in r.keys() else "") or "",
+                "created_at": r["created_at"] or "",
             })
     return out
+
+
+def add_pair_manual(sub_brand: str, parent_brand: str, note: str = "") -> dict:
+    """A person says these count as the same brand (source='manual').
+
+    Re-adding a removed pair turns it back on - the person's latest word wins."""
+    from services import database
+    sub_key, parent_key = _key(sub_brand), _key(parent_brand)
+    if not sub_key or not parent_key:
+        raise ValueError("both brand names are required")
+    if sub_key == parent_key:
+        raise ValueError("those two names already count as the same brand")
+    conn = _db()
+    try:
+        with database._LOCK:
+            conn.execute(
+                "INSERT INTO brand_families (sub_key, parent_key, sub_brand, parent_brand, status, source, note) "
+                "VALUES (?,?,?,?, 'active', 'manual', ?) "
+                "ON CONFLICT(sub_key, parent_key) DO UPDATE SET "
+                " status='active', removed_at=NULL, source='manual', note=excluded.note, "
+                " sub_brand=excluded.sub_brand, parent_brand=excluded.parent_brand",
+                (sub_key, parent_key, str(sub_brand).strip(), str(parent_brand).strip(),
+                 str(note or "").strip()))
+            conn.commit()
+    finally:
+        conn.close()
+    _invalidate()
+    return {"sub_key": sub_key, "parent_key": parent_key}
 
 
 def remove_pair(sub_key: str, parent_key: str) -> bool:

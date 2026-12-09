@@ -252,8 +252,15 @@ def plan_changes(vendor_rows: list[dict], candidates: list[dict], families: dict
             target_verdict, target_status, kind = "review", SIBLINGS_STATUS, "siblings"
             reason = pair.get("detail") or "another variant of this row's barcode match"
         elif base_verdict == "review" and pair.get("settle") and not pair.get("barcode"):
-            target_verdict, target_status, kind = "not_approved", SETTLE_STATUS, "settle"
-            reason = f"another variant of the same product: {pair.get('detail')}"
+            pack = scores.get("pack") or {}
+            if (pack.get("multiplier") or 1) > 1 and pack.get("status") in ("confirmed", "sure", "probably"):
+                # a PACK of the same product is a correct match (team ruling 08.12): the difference
+                # Amazon states between the siblings IS the pack, so it stays in Review for a person
+                # instead of being settled away (Cencora Tiger Balm 3-packs, 2026-12-09)
+                pass
+            else:
+                target_verdict, target_status, kind = "not_approved", SETTLE_STATUS, "settle"
+                reason = f"another variant of the same product: {pair.get('detail')}"
         plans.append({"c": c, "human": False, "key": key, "target_verdict": target_verdict,
                       "target_status": target_status, "kind": kind, "reason": reason, "base_verdict": base_verdict,
                       "base_status": base_status, "base_conf": base_conf})

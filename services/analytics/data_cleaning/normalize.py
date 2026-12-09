@@ -149,6 +149,25 @@ def title_similarity(a: str | None, b: str | None) -> float:
     return float(fuzz.token_set_ratio(a, b))
 
 
+_PACK_PHRASE_RE = re.compile(
+    r"\(?\s*pack\s+of\s+\d+\s*\)?|\(\s*\d+\s*[- ]?packs?\s*\)|\b\d+\s*[- ]packs?\b"
+    r"|\b(?:case|set|bundle)\s+of\s+\d+\b", re.IGNORECASE)
+
+
+def strip_pack_phrase(title: str | None) -> str:
+    """The title without its pack wording ("Pack of 4", "(2 Pack)", "case of 48").
+
+    Used for title similarity ONLY when the pack module is SURE of the pack: the pack is
+    then carried in the multiplier, and its wording in the title only drags similarity
+    down (Cencora 2026-12-08: "…, 30 Count, Pack of 4" cost 8 similarity points).
+    Per-unit counts ("30 Count") stay."""
+    if not title:
+        return ""
+    out = _PACK_PHRASE_RE.sub(" ", str(title))
+    out = re.sub(r"\(\s*\)", " ", out)               # emptied parentheses
+    return re.sub(r"\s{2,}", " ", out).strip(" ,-")
+
+
 def _ean13_check_digit(d12: str) -> str:
     total = sum(int(c) * (3 if i % 2 else 1) for i, c in enumerate(d12))
     return str((10 - (total % 10)) % 10)

@@ -9,7 +9,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from anthropic import Anthropic
+from services.analytics.matching_core.agents.ai_fallback import ClaudeFirstAsker, have_any_key
 
 from services.analytics.matching_core.agents.verify_prompts import (
     AUDIT_SYSTEM,
@@ -111,10 +111,10 @@ def _rule_of(result: MatchResult) -> str:
 
 
 class ApprovalAuditor:
-    def __init__(self, client: Any = None):
-        self.client = client or Anthropic(
-            api_key=os.getenv("ANTHROPIC_API_KEY"), max_retries=3, timeout=30.0,
-        )
+    def __init__(self, asker: Any = None):
+        # ClaudeFirstAsker: Claude, with OpenAI behind it (2026-12-03)
+        self.asker = asker or ClaudeFirstAsker(MODEL, timeout=30.0, retries=3,
+                                               cost_step="LLM approval verifier")
 
     def audit(
         self, offer: Offer, candidate: Candidate, result: MatchResult,
@@ -141,17 +141,11 @@ class ApprovalAuditor:
         )
         try:
             started = time.monotonic()
-            response = self.client.messages.create(
-                model=MODEL,
-                max_tokens=200,
-                system=AUDIT_SYSTEM,
-                messages=[{"role": "user", "content": message}],
-            )
+            text, tokens_in, tokens_out = self.asker.ask(AUDIT_SYSTEM, message, 200)
             audit.seconds = time.monotonic() - started
-            audit.tokens_in = response.usage.input_tokens
-            audit.tokens_out = response.usage.output_tokens
-            content = response.content[0].text if response.content else "{}"
-            parsed = _parse_json(content)
+            audit.tokens_in = tokens_in
+            audit.tokens_out = tokens_out
+            parsed = _parse_json(text or "{}")
             if parsed.get("verdict") not in {"confirm", "flag"}:
                 audit.error = "Verifier returned an invalid verdict"
                 log.warning(
@@ -181,8 +175,9 @@ def apply_audit(result: MatchResult, audit: AuditResult) -> MatchResult:
     )
 
 
-def create_approval_auditor() -> ApprovalAuditor:
-    key = os.getenv("ANTHROPIC_API_KEY")
-    if not key:
-        raise RuntimeError("ANTHROPIC_API_KEY is required to use the approval verifier")
-    return ApprovalAuditor(Anthropic(api_key=key, max_retries=3, timeout=30.0))
+def create_approval_auditor(run_id: Any = 0) -> ApprovalAuditor:
+    if not have_any_key():
+        raise RuntimeError("ANTHROPIC_API_KEY or OPENAI_API_KEY is required to use the approval verifier")
+    auditor = ApprovalAuditor()
+    auditor.asker.run_id = run_id
+    return auditor

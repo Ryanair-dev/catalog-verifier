@@ -8,7 +8,7 @@ import re
 import time
 from typing import Any
 
-from anthropic import Anthropic
+from services.analytics.matching_core.agents.ai_fallback import ClaudeFirstAsker, have_any_key
 
 from services.analytics.matching_core.agents.query_prompts import (
     ASSESS_RESULTS,
@@ -77,8 +77,8 @@ def _new_stats() -> dict[str, Any]:
 
 
 class QueryAgent:
-    def __init__(self, client: Any, api: Any, max_iterations: int = MAX_ITERATIONS):
-        self.client = client
+    def __init__(self, asker: Any, api: Any, max_iterations: int = MAX_ITERATIONS):
+        self.asker = asker          # ClaudeFirstAsker: Claude, with OpenAI behind it (2026-12-03)
         self.api = api
         self.max_iterations = max_iterations
 
@@ -86,30 +86,27 @@ class QueryAgent:
         self, system: str, user: str, stats: dict[str, Any], action: str, max_tokens: int = 400,
     ) -> dict[str, Any]:
         started = time.monotonic()
-        response = self.client.messages.create(
-            model=MODEL,
-            max_tokens=max_tokens,
-            system=system,
-            messages=[{"role": "user", "content": user}],
-        )
+        text, tokens_in, tokens_out = self.asker.ask(system, user, max_tokens)
         elapsed = time.monotonic() - started
         stats["seconds_llm"] += elapsed
         stats["llm_calls"] += 1
-        stats["tokens_in"] += response.usage.input_tokens
-        stats["tokens_out"] += response.usage.output_tokens
+        stats["tokens_in"] += tokens_in
+        stats["tokens_out"] += tokens_out
+        if self.asker.state.get("used_openai"):
+            stats["openai_fallback_calls"] = self.asker.state["used_openai"]
         stats["llm_steps"].append({
             "action": action,
             "seconds": round(elapsed, 3),
-            "tokens_in": response.usage.input_tokens,
-            "tokens_out": response.usage.output_tokens,
+            "tokens_in": tokens_in,
+            "tokens_out": tokens_out,
         })
         stats["trace"].append({
             "step": action,
             "seconds": round(elapsed, 3),
-            "tokens_in": response.usage.input_tokens,
-            "tokens_out": response.usage.output_tokens,
+            "tokens_in": tokens_in,
+            "tokens_out": tokens_out,
         })
-        return _parse_json(response.content[0].text)
+        return _parse_json(text)
 
     def _build_query(self, offer: Offer, stats: dict[str, Any]) -> tuple[str, str]:
         text = _offer_text(offer)
@@ -312,11 +309,11 @@ class QueryAgent:
         return candidates, stats
 
 
-def create_query_agent(api: Any) -> QueryAgent:
-    key = os.getenv("ANTHROPIC_API_KEY")
-    if not key:
-        raise RuntimeError("ANTHROPIC_API_KEY is required to use the query agent")
-    return QueryAgent(Anthropic(api_key=key, max_retries=3, timeout=30.0), api)
+def create_query_agent(api: Any, run_id: Any = 0) -> QueryAgent:
+    if not have_any_key():
+        raise RuntimeError("ANTHROPIC_API_KEY or OPENAI_API_KEY is required to use the query agent")
+    return QueryAgent(ClaudeFirstAsker(MODEL, timeout=30.0, retries=3,
+                                       run_id=run_id, cost_step="LLM search (query agent)"), api)
 
 
 def create_title_reader() -> QueryAgent:

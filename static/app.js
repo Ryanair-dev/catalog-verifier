@@ -209,7 +209,7 @@
       },
       name: "",
       ai_mode: false,
-      scoringMethod: "weighted",
+      scoringMethod: "cascade",
     },
 
     // amazon-attach modal
@@ -289,7 +289,7 @@
       amazonFile: null,
       amazonSource: "keepa",
       aiMode: false,
-      scoringMethod: "weighted",
+      scoringMethod: "cascade",
     },
   };
 
@@ -315,6 +315,42 @@
   };
   const confidenceTone = (verdict) =>
     verdict === "Approved" ? "ok" : verdict === "Review" ? "warn" : "bad";
+  // ---- listing-photo lightbox (2026-12-04): click a row's thumbnail -> photos full size ----
+  function _openImageLightbox(urls, idx) {
+    let lb = document.getElementById("amz-lightbox");
+    if (!lb) {
+      lb = document.createElement("div");
+      lb.id = "amz-lightbox";
+      lb.style.cssText = "position:fixed;inset:0;z-index:9999;display:none;background:rgba(15,23,42,.82);align-items:center;justify-content:center;flex-direction:column;gap:12px;cursor:zoom-out;";
+      lb.innerHTML = '<img id="amz-lightbox-img" referrerpolicy="no-referrer" alt="" style="max-width:92vw;max-height:80vh;object-fit:contain;background:#fff;border-radius:10px;">' +
+                     '<div id="amz-lightbox-thumbs" style="display:flex;gap:8px;"></div>';
+      lb.addEventListener("click", () => { lb.style.display = "none"; });
+      document.addEventListener("keydown", (e) => { if (e.key === "Escape") lb.style.display = "none"; });
+      document.body.appendChild(lb);
+    }
+    lb.querySelector("#amz-lightbox-img").src = urls[idx] || urls[0] || "";
+    const strip = lb.querySelector("#amz-lightbox-thumbs");
+    strip.innerHTML = "";
+    if (urls.length > 1) {
+      urls.forEach((u, i) => {
+        const t = document.createElement("img");
+        t.src = u;
+        t.referrerPolicy = "no-referrer";
+        t.style.cssText = "width:56px;height:56px;object-fit:contain;background:#fff;border-radius:6px;cursor:pointer;border:2px solid " + (i === idx ? "#6366f1" : "#e2e8f0") + ";";
+        t.addEventListener("click", (e) => { e.stopPropagation(); _openImageLightbox(urls, i); });
+        strip.appendChild(t);
+      });
+    }
+    lb.style.display = "flex";
+  }
+  document.addEventListener("click", (e) => {
+    const t = e.target && e.target.closest ? e.target.closest(".amz-thumb") : null;
+    if (!t) return;
+    let urls = [];
+    try { urls = JSON.parse(decodeURIComponent(t.dataset.imgs || "")) || []; } catch (_) { urls = []; }
+    _openImageLightbox(urls.length ? urls : [t.src], 0);
+  });
+
   const escapeHtml = (s) => s == null ? "" : String(s)
       .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
       .replace(/"/g,"&quot;").replace(/'/g,"&#039;");
@@ -2055,7 +2091,7 @@
       fdScan.append("ai_mode", cpg.aiMode ? "true" : "false");
       fdScan.append("match_from_keepa", cpg.matchFromKeepa ? "true" : "false");
       fdScan.append("match_methods", JSON.stringify(cpg.matchMethods || ["upc", "item_id", "title"]));
-      fdScan.append("scoring_method", cpg.scoringMethod || "weighted");
+      fdScan.append("scoring_method", cpg.scoringMethod || "cascade");
       const jScan = await api("/api/scans", { method: "POST", body: fdScan, form: true });
       const scanId = jScan.scan.id;
 
@@ -2210,7 +2246,7 @@
       },
       brandMode: "text",
       name: "", ai_mode: false,
-      scoringMethod: "weighted",
+      scoringMethod: "cascade",
       matchFromKeepa: false,
       matchMethods: ["upc", "item_id", "title"],
     };
@@ -2229,7 +2265,7 @@
     $("#map-brand-note").textContent = "Free text. Leave empty if your catalog mixes brands and Amazon's brand field is trustworthy.";
     wizEl.detailName.value = "";
     wizEl.detailAI.checked = false;
-    if (wizEl.scoringMethod) wizEl.scoringMethod.value = "weighted";
+    if (wizEl.scoringMethod) wizEl.scoringMethod.value = "cascade";
     _updateScoringMethodHelp("#scan-scoring-method", "#scan-scoring-method-help");
     // Reset match-from-Keepa toggle
     const matchToggle = $("#map-match-toggle");
@@ -2511,7 +2547,7 @@
     state.wizard.ai_mode = wizEl.detailAI.checked;
   });
   wizEl.scoringMethod?.addEventListener("change", () => {
-    state.wizard.scoringMethod = wizEl.scoringMethod.value || "weighted";
+    state.wizard.scoringMethod = wizEl.scoringMethod.value || "cascade";
   });
 
   // Wizard "Start/Apply" button — applies the mapping locally to the CPG
@@ -2533,7 +2569,7 @@
     };
     state.cpg.scanName       = (wizEl.detailName.value || "").trim() || w.file.name.replace(/\.[^.]+$/, "");
     state.cpg.aiMode         = !!wizEl.detailAI.checked;
-    state.cpg.scoringMethod  = w.scoringMethod || "weighted";
+    state.cpg.scoringMethod  = w.scoringMethod || "cascade";
     state.cpg.matchFromKeepa = !!w.matchFromKeepa;
     state.cpg.matchMethods   = w.matchMethods || ["upc", "item_id", "title"];
     state.cpg.catalogReady   = true;
@@ -4333,6 +4369,14 @@
       const rows = await r.json();
       state.analyticsRunsList.rows = Array.isArray(rows) ? rows : [];
       _renderAnalyticsRunsPage();
+      // the month's real AI spend, next to the list title (the budget question's number)
+      fetch("/api/analytics/ai_cost/month").then((r) => r.ok ? r.json() : null).then((m) => {
+        const el = $("#analytics-month-cost");
+        if (!el || !m) return;
+        el.textContent = m.total
+          ? `AI spend this month: $${m.total.toFixed(2)}` + (m.openai ? ` (OpenAI $${m.openai.toFixed(2)})` : "")
+          : "";
+      }).catch(() => {});
 
       // Keep polling while any run is active, regardless of which page of
       // the list is currently shown.
@@ -4610,7 +4654,8 @@
       // A post-run AI step (Find missing with AI / AI audit approvals) changes candidates while the run stays
       // Complete: refresh the verdict tabs whenever its progress moves, so results show up live.
       const postAiKey = `${j.run?.post_ai_status || ""}|${j.run?.post_ai_done || 0}|` +
-        `${j.run?.ai_check_status || ""}|${j.run?.ai_decisions_applied || 0}`;
+        `${j.run?.ai_check_status || ""}|${j.run?.ai_decisions_applied || 0}|` +
+        `${j.run?.image_check_status || ""}|${j.run?.image_check_done || 0}`;
       if (state.analyticsRun._lastPostAiKey && state.analyticsRun._lastPostAiKey !== postAiKey) {
         state.analyticsRun.tabPageData = {};
       }
@@ -4630,7 +4675,7 @@
       _clearAnalyticsRunPoll();
       if (_runIsActive(j.run || {}) || (j.run || {}).post_ai_status === "running"
           || (j.run || {}).ai_check_status === "Running"
-          || String((j.run || {}).elig_check_status || "").toLowerCase() === "running") {
+          || (j.run || {}).image_check_status === "Running") {
         state.analyticsRun.poll = setTimeout(fetchAnalyticsRunDetail, 2000);
       }
     } catch (e) {
@@ -4675,12 +4720,10 @@
     const help = $(helpId);
     if (select && help) {
       const descriptions = {
-        weighted: "Choose this for a balanced, easy-to-understand score. UPC, part number, brand, and title add points; clear conflicts lower the score.",
-        cascade: "Choose this when you want clear rules checked in order. Strong identifier and attribute matches win first; title similarity is a fallback.",
-        classifier: "Choose this when you want a trained model to weigh the signals together. It gives a match probability instead of a simple point total.",
-        old: "The scorer from before the November rewrite, run exactly as it was (brand 70 + product type 20 + part number 10, UPC match = 100; 90+ Approved, 35+ Review). None of the new rules apply: no pack rules, variant check or UPC double-check. Use it to compare old vs new results.",
+        cascade: "The new scorer. Clear rules checked in order; anything it is unsure about goes to Review, never to Not Approved.",
+        old: "The scorer from before the rewrite, run exactly as it was \u2014 none of the new rules. With AI keywords on it reads titles with the old pure OpenAI reader (GPT-4o-mini). Use it to compare old vs new results.",
       };
-      help.textContent = descriptions[select.value] || descriptions.weighted;
+      help.textContent = descriptions[select.value] || descriptions.cascade;
     }
   }
 
@@ -5024,12 +5067,27 @@
         "provider unavailable": "The provider was down or not answering; try again later.",
       };
       help["not reachable"] = "Claude did not answer at all (network, or a model/account problem). Hover for the exact error.";
+      help["fell back to OpenAI"] = "Claude was down or not answering, so these titles were cleaned with OpenAI instead. Results are unaffected; check why Claude is unreachable (.env key / provider status).";
       help["stopped on a program error"] = "Not a provider problem: the step itself failed. Hover for the error and send it to the developer.";
-      aiBanner.innerHTML = aiNotices.map(n =>
-        `<div style="margin:2px 0;" title="${escapeHtml(n.detail || "")}">⚠ <b>${escapeHtml(n.step || "AI step")}</b>: ${escapeHtml(n.provider || "AI provider")} — ` +
-        `<b>${escapeHtml(n.kind || "failed")}</b>${n.count > 1 ? ` (${Number(n.count)}×)` : ""}. ` +
-        `${n.skipped ? "Skipped for this run." : "The run continued without it."} ` +
-        `<span style="color:#7f1d1d;">${escapeHtml(help[n.kind] || "")}</span></div>`
+      // One line per problem, not per step: the same kind from the same provider lists its steps together
+      // (03.12: three near-identical lines when Claude was down read as noise)
+      const groups = {};
+      aiNotices.forEach(n => {
+        const key = `${n.provider || "AI provider"}|${n.kind || "failed"}`;
+        const g = groups[key] || (groups[key] = { provider: n.provider || "AI provider",
+          kind: n.kind || "failed", steps: [], count: 0, skipped: false, detail: "" });
+        const step = n.step || "AI step";
+        if (!g.steps.includes(step)) g.steps.push(step);
+        g.count += Number(n.count) || 1;
+        g.skipped = g.skipped || !!n.skipped;
+        g.detail = g.detail || n.detail || "";
+      });
+      aiBanner.innerHTML = Object.values(groups).map(g =>
+        `<div style="margin:2px 0;" title="${escapeHtml(g.detail)}">⚠ <b>${escapeHtml(g.steps.join(", "))}</b>: ${escapeHtml(g.provider)} — ` +
+        `<b>${escapeHtml(g.kind)}</b>${g.count > 1 ? ` (${Number(g.count)}×)` : ""}. ` +
+        `${g.kind === "fell back to OpenAI" ? (g.steps.length > 1 ? "The steps finished." : "The step finished.")
+          : g.skipped ? "Skipped for this run." : "The run continued without it."} ` +
+        `<span style="color:#7f1d1d;">${escapeHtml(help[g.kind] || "")}</span></div>`
       ).join("");
       aiBanner.style.display = "block";
     } else if (aiBanner) {
@@ -5101,10 +5159,46 @@
 
     _renderPostAi(run, j);
     _renderLearnedBrands(j);
+    _renderAiCost(j);
     // the AI tools row above the results: shown only when one of its buttons is visible
     const aiBar = $("#analytics-run-ai-toolbar");
     if (aiBar) aiBar.classList.toggle("hidden",
       ![...aiBar.querySelectorAll("button")].some(b => !b.classList.contains("hidden")));
+  }
+
+  // ---- What the AI actually cost this run (services/analytics/ai_cost.py) -----------------------------
+  function _renderAiCost(j) {
+    const pill = $("#analytics-run-ai-cost");
+    const box = $("#analytics-run-ai-cost-table");
+    const c = j.ai_cost || {};
+    const total = Number(c.total || 0);
+    if (pill) {
+      pill.classList.toggle("hidden", !total);
+      if (total) pill.textContent = `AI cost: $${total.toFixed(2)}` + (c.openai ? ` (OpenAI $${Number(c.openai).toFixed(2)})` : "");
+    }
+    if (!box) return;
+    box.classList.toggle("hidden", !total);
+    if (!total) return;
+    const td = 'style="padding:2px 10px 2px 0;"';
+    const num = 'style="padding:2px 10px 2px 0;text-align:right;font-variant-numeric:tabular-nums;"';
+    box.innerHTML =
+      `<table style="font-size:0.74rem;color:#334155;border-collapse:collapse;">
+        <thead><tr style="color:#64748b;text-align:left;">
+          <th ${td}>AI step</th><th ${td}>Provider</th><th ${num}>Calls</th><th ${num}>Tokens in</th><th ${num}>Tokens out</th><th ${num}>Cost</th>
+        </tr></thead><tbody>` +
+      (c.steps || []).map((s) => `<tr>
+          <td ${td}>${escapeHtml(s.step)}</td>
+          <td ${td}>${escapeHtml(s.provider)}</td>
+          <td ${num}>${s.calls}</td>
+          <td ${num}>${Number(s.tokens_in).toLocaleString()}</td>
+          <td ${num}>${Number(s.tokens_out).toLocaleString()}</td>
+          <td ${num}>$${Number(s.cost).toFixed(3)}</td>
+        </tr>`).join("") +
+      `<tr style="font-weight:700;border-top:1px solid #e2e8f0;">
+          <td ${td}>Total</td><td ${td}>${c.openai ? "OpenAI $" + Number(c.openai).toFixed(2) + " of it" : ""}</td>
+          <td ${num}></td><td ${num}></td><td ${num}></td>
+          <td ${num}>$${total.toFixed(2)}</td>
+        </tr></tbody></table>`;
   }
 
   // ---- Sub-brands learned from Amazon (services/analytics/brand_families.py) --------------------------
@@ -5112,22 +5206,43 @@
     const box = $("#analytics-run-brands-card");
     if (!box) return;
     const pairs = Array.isArray(j.learned_brands) ? j.learned_brands : [];
-    box.classList.toggle("hidden", !pairs.length);
-    if (!pairs.length) return;
+    box.classList.remove("hidden");           // always shown: the add form lives here too
     const runId = state.analyticsRun.id;
     box.innerHTML =
       `<div style="font-weight:700;margin-bottom:4px;">Learned brands</div>` +
-      `<div style="color:#15803d;margin-bottom:6px;">These count as the same brand: learned from Amazon (the same MPN listed with both brands) or confirmed by AI. Remove one if it is wrong.</div>` +
+      `<div style="color:#15803d;margin-bottom:6px;">These count as the same brand: learned from Amazon (the same MPN listed with both brands), confirmed by AI, or added by you. Remove one if it is wrong.</div>` +
       pairs.map(p => {
         const removed = p.status === "removed";
-        const where = p.learned_in_run === runId ? "learned in this run" : `learned in run ${p.learned_in_run}`;
+        const where = p.source === "manual" ? "" : (p.learned_in_run === runId ? "learned in this run" : `learned in run ${p.learned_in_run}`);
+        const when = (p.created_at || "").slice(0, 10);
+        const how = p.source === "manual" ? "added by hand" + (p.note ? ": " + escapeHtml(p.note) : "")
+          : p.source === "ai" ? "AI: " + escapeHtml(p.note || "same brand family")
+          : "MPN " + escapeHtml(p.evidence_mpn || "");
+        const meta = [how, where, when].filter(Boolean).join(", ");
         return `<div style="display:flex;align-items:center;gap:8px;margin:2px 0;${removed ? "opacity:0.55;" : ""}">
           <b>${escapeHtml(p.sub_brand)} → ${escapeHtml(p.parent_brand)}</b>
-          <span style="color:#4b5563;">(${p.source === "ai" ? "AI: " + escapeHtml(p.note || "same brand family") : "MPN " + escapeHtml(p.evidence_mpn || "")}, ${escapeHtml(where)}${p.used_in_this_run ? ", used here" : ""})</span>
+          <span style="color:#4b5563;">(${meta}${p.used_in_this_run ? ", used here" : ""})</span>
           ${removed ? '<span style="color:#991b1b;">removed — re-score to apply</span>'
             : `<button type="button" class="btn btn-secondary text-xs" data-brand-remove="${escapeHtml(p.sub_key)}|${escapeHtml(p.parent_key)}" style="padding:1px 8px;">Remove</button>`}
         </div>`;
-      }).join("");
+      }).join("") +
+      `<div style="display:flex;align-items:center;gap:6px;margin-top:8px;flex-wrap:wrap;">
+        <input id="brand-add-sub" class="input text-xs" placeholder="Sub-brand (e.g. JOBST)" style="width:160px;">
+        <span style="color:#4b5563;">→</span>
+        <input id="brand-add-parent" class="input text-xs" placeholder="Main brand (e.g. Essity)" style="width:160px;">
+        <button type="button" id="brand-add-btn" class="btn btn-secondary text-xs" style="padding:2px 10px;">Add pair</button>
+      </div>`;
+    const addBtn = box.querySelector("#brand-add-btn");
+    if (addBtn) addBtn.addEventListener("click", async () => {
+      const sub = (box.querySelector("#brand-add-sub")?.value || "").trim();
+      const parent = (box.querySelector("#brand-add-parent")?.value || "").trim();
+      if (!sub || !parent) { showToast("Fill in both brand names", "error"); return; }
+      try {
+        await api("/api/analytics/brand_families/add", { method: "POST", body: { sub_brand: sub, parent_brand: parent } });
+        showToast("Added. Re-score the run to apply it there.", "success");
+        await fetchAnalyticsRunDetail();
+      } catch (e) { showToast("Could not add: " + (e.message || e), "error"); }
+    });
     box.querySelectorAll("[data-brand-remove]").forEach(btn => btn.addEventListener("click", async () => {
       const [sub_key, parent_key] = btn.dataset.brandRemove.split("|");
       const ok = await showConfirm({
@@ -5160,6 +5275,7 @@
     $("#analytics-run-ai-verify")?.classList.toggle("hidden", !complete || running || checking);
     $("#analytics-run-post-ai-stop")?.classList.toggle("hidden", !running);
     _renderAiCheck(run, j, complete, running);
+    _renderImageCheck(run, complete, running || checking);
 
     // progress card
     const card = $("#analytics-run-post-ai-card");
@@ -5303,6 +5419,77 @@
       res.textContent = text;
     }
   }
+
+  // ---- AI image check of approvals (services/analytics/vision_check.py, 2026-12-02) ----------------
+  function _renderImageCheck(run, complete, otherAiBusy) {
+    const st = run.image_check_status || "";
+    const on = st === "Running";
+    $("#analytics-run-image-check")?.classList.toggle("hidden", !complete || on || otherAiBusy);
+    $("#analytics-run-image-check-stop")?.classList.toggle("hidden", !on);
+    const res = $("#analytics-run-image-check-result");
+    if (res) {
+      let text = "";
+      if (on) {
+        const d = run.image_check_done || 0, t = run.image_check_total || 0;
+        text = `AI image check… ${d.toLocaleString()} / ${t.toLocaleString()}`;
+      } else if (st) {
+        text = `AI image check — ${st}`;
+      }
+      res.classList.toggle("hidden", !text);
+      res.textContent = text;
+      res.style.background = st.startsWith("Error") ? "#fef2f2" : "#f0fdf4";
+      res.style.borderColor = st.startsWith("Error") ? "#fecaca" : "#bbf7d0";
+      res.style.color = st.startsWith("Error") ? "#991b1b" : "#166534";
+    }
+  }
+
+  $("#analytics-run-image-check")?.addEventListener("click", async () => {
+    const id = state.analyticsRun.id; if (!id) return;
+    $("#analytics-run-image-check")?.classList.add("hidden");   // hide right away: no double starts
+    let est = null;
+    try { est = await api(`/api/analytics/runs/${id}/vision_check/estimate`); } catch (e) {
+      showToast("Could not estimate: " + (e.message || e), "error"); return;
+    }
+    const n = est.candidate_count || 0;
+    if (!n) { showToast("Nothing to check: no approved pairs without a barcode match.", "info"); return; }
+    const cost = Number(est.cost_usd_est || 0);
+    const ok = await showConfirm({
+      title: "AI image check of approvals?",
+      message: `Claude looks at the listing photos of ${n.toLocaleString()} approved pair${n === 1 ? "" : "s"} ` +
+        `(barcode-confirmed ones are skipped; estimated ${cost < 0.01 ? "<$0.01" : "~$" + cost.toFixed(2)}). ` +
+        "Pairs whose photos look like another product get a red flag — nothing is approved or rejected by this.",
+      confirmText: "Start", cancelText: "Cancel",
+    });
+    if (!ok) return;
+    try {
+      await api(`/api/analytics/runs/${id}/vision_check`, { method: "POST", body: {} });
+      _clearAnalyticsRunPoll();
+      state.analyticsRun.poll = setTimeout(fetchAnalyticsRunDetail, 600);
+    } catch (e) { showToast("Could not start: " + (e.message || e), "error"); }
+  });
+
+  $("#analytics-run-image-filter")?.addEventListener("click", async () => {
+    // cycles: everything -> only checked rows -> only problem rows (Images differ / image?)
+    const next = { "": "checked", "checked": "problems", "problems": "" };
+    const mode = next[state.analyticsRun.imageFilter || ""];
+    state.analyticsRun.imageFilter = mode;
+    const b = $("#analytics-run-image-filter");
+    if (b) {
+      b.textContent = mode === "checked" ? "Img: checked" : mode === "problems" ? "Img: problems" : "Img filter";
+      b.style.background = mode === "checked" ? "#dcfce7" : mode === "problems" ? "#fee2e2" : "";
+      b.style.borderColor = mode === "checked" ? "#86efac" : mode === "problems" ? "#fca5a5" : "";
+    }
+    state.analyticsRun.tabPageData = {};        // every tab refetches with / without the filter
+    state.analyticsRun.page = 1;
+    await _fetchVerdictPage(state.analyticsRun.tab || "All", 1);
+  });
+
+  $("#analytics-run-image-check-stop")?.addEventListener("click", async () => {
+    const id = state.analyticsRun.id; if (!id) return;
+    try { await api(`/api/analytics/runs/${id}/vision_check/stop`, { method: "POST" }); } catch (_) {}
+    _clearAnalyticsRunPoll();
+    state.analyticsRun.poll = setTimeout(fetchAnalyticsRunDetail, 800);
+  });
 
   $("#analytics-run-ai-check")?.addEventListener("click", async () => {
     const id = state.analyticsRun.id; if (!id) return;
@@ -5526,6 +5713,7 @@
       let url = `/api/analytics/runs/${id}?limit=${pageSize}&offset=${offset}`;
       if (verdict) url += `&verdict=${encodeURIComponent(verdict)}`;
       if (searchQ) url += `&search=${encodeURIComponent(searchQ)}`;
+      if (state.analyticsRun.imageFilter) url += `&image_verdict=${state.analyticsRun.imageFilter}`;
       const j = await api(url);
       if (!state.analyticsRun.tabPageData) state.analyticsRun.tabPageData = {};
       state.analyticsRun.tabPageData[tab] = {
@@ -5721,6 +5909,24 @@
                       : v === "review"   ? "badge-review"
                       :                    "badge-not";
       const amz = (c.data && c.data.amazon) || {};
+      // Step 0 (2026-12-02): a small listing photo in the row, so the person sees the product without
+      // opening the listing. Old runs have no saved photo links -> no image, nothing shown.
+      const amzImgs = Array.isArray(amz.images) ? amz.images.filter((u) => typeof u === "string").slice(0, 3) : [];
+      const amzImg = amzImgs[0] || "";
+      // click -> the photos full size (the lightbox below)
+      const amzThumb = amzImg
+        ? `<img src="${escapeHtml(amzImg)}" class="amz-thumb" data-imgs="${encodeURIComponent(JSON.stringify(amzImgs))}" loading="lazy" alt="" title="Click: see the listing photos full size" referrerpolicy="no-referrer" onerror="this.remove()" style="float:left;width:44px;height:44px;object-fit:contain;margin:0 8px 4px 0;border-radius:6px;background:#fff;border:1px solid #e2e8f0;cursor:zoom-in;">`
+        : "";
+      // The AI image check's answer (image_verdict / image_reason): "different" = check this one first
+      const imageBadge = c.image_verdict === "same"
+        ? `<span class="has-tooltip" data-tooltip="${escapeHtml("AI image check: " + (c.image_reason || "the photos show the same product"))}" style="display:inline-block;margin-left:4px;padding:1px 6px;font-size:0.68rem;font-weight:600;border-radius:4px;background:#f0fdf4;color:#166534;border:1px solid #bbf7d0;cursor:help;">✓ img</span>`
+        : c.image_verdict === "no_image" || c.image_verdict === "error"
+        ? `<span class="has-tooltip" data-tooltip="${escapeHtml("AI image check: " + (c.image_reason || c.image_verdict))}" style="display:inline-block;margin-left:4px;padding:1px 6px;font-size:0.68rem;font-weight:600;border-radius:4px;background:#f8fafc;color:#64748b;border:1px dashed #cbd5e1;cursor:help;">img —</span>`
+        : c.image_verdict === "different"
+        ? `<span class="has-tooltip" data-tooltip="${escapeHtml("AI image check: " + (c.image_reason || "the photos look like another product"))}" style="display:inline-block;margin-left:4px;padding:1px 6px;font-size:0.68rem;font-weight:700;border-radius:4px;background:#fef2f2;color:#991b1b;border:1px solid #fecaca;cursor:help;">⚑ Images differ</span>`
+        : c.image_verdict === "cant_tell"
+        ? `<span class="has-tooltip" data-tooltip="${escapeHtml("AI image check: " + (c.image_reason || "the photos cannot settle it"))}" style="display:inline-block;margin-left:4px;padding:1px 6px;font-size:0.68rem;font-weight:600;border-radius:4px;background:#f1f5f9;color:#475569;border:1px solid #e2e8f0;cursor:help;">image?</span>`
+        : "";
       const amzTitle = amz.title || "";
       const amzItemName = amz.matching_title || "";
       const amzBrand = amz.brand || amz.manufacturer || "";
@@ -5772,8 +5978,8 @@
             ${queryAgentDetails}
           </td>
           <td class="analytics-keyword-column analytics-keyword-spec-column${showKeywordColumns ? "" : " hidden"}" style="white-space:normal;overflow-wrap:anywhere;color:#0369a1;">${escapeHtml(keywordFields.keyword_specs || "")}</td>
-          <td class="font-mono text-xs"><a href="${escapeHtml(_amazonUrl(c.asin))}" target="_blank" rel="noopener noreferrer" title="Open on Amazon" style="color:#4f46e5;text-decoration:none;">${escapeHtml(c.asin || "")}</a>${conflictBadge}</td>
-          <td class="analytics-amazon-title-column">
+          <td class="font-mono text-xs"><a href="${escapeHtml(_amazonUrl(c.asin))}" target="_blank" rel="noopener noreferrer" title="Open on Amazon" style="color:#4f46e5;text-decoration:none;">${escapeHtml(c.asin || "")}</a>${conflictBadge}${imageBadge}</td>
+          <td class="analytics-amazon-title-column">${amzThumb}
             ${amzItemName
               ? `<div class="text-sm" style="color:#166534;font-weight:600;white-space:normal;overflow-wrap:anywhere;">${escapeHtml(amzItemName)}</div>
                  <details style="margin-top:5px;font-size:11px;color:#64748b;">
@@ -6466,7 +6672,7 @@
       b.classList.toggle("active", isCpg);
     });
     const scoringMethod = $("#awiz-scoring-method");
-    if (scoringMethod) scoringMethod.value = "weighted";
+    if (scoringMethod) scoringMethod.value = "cascade";
     _updateScoringMethodHelp("#awiz-scoring-method", "#awiz-scoring-method-help");
     const queryAgent = $("#awiz-query-agent");
     const llmVerifier = $("#awiz-llm-verifier");
@@ -7116,7 +7322,7 @@
     fd.append("min_rank", String(minRankWiz));
     fd.append("max_rank", String(maxRankWiz));
     fd.append("vetting_mode", state.awiz.vettingMode || "cpg");
-    fd.append("scoring_method", $("#awiz-scoring-method")?.value || "weighted");
+    fd.append("scoring_method", $("#awiz-scoring-method")?.value || "cascade");
     fd.append("use_query_agent", $("#awiz-query-agent")?.checked ? "true" : "false");
     fd.append("use_llm_verifier", $("#awiz-llm-verifier")?.checked ? "true" : "false");
     fd.append("use_ai_reader", $("#awiz-ai-reader")?.checked ? "true" : "false");
@@ -8597,7 +8803,7 @@
       const el = $(`#${id}`); if (el) el.value = "";
     });
     const scoringMethod = $("#qs-scoring-method");
-    if (scoringMethod) scoringMethod.value = "weighted";
+    if (scoringMethod) scoringMethod.value = "cascade";
     _updateScoringMethodHelp("#qs-scoring-method", "#qs-scoring-method-help");
     $$(".qs-mode-btn").forEach(b => b.classList.toggle("active", b.dataset.mode === "cpg"));
     _qs.results = [];
