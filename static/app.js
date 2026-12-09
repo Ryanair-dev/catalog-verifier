@@ -3503,8 +3503,28 @@
     } else if (s.last_refresh_at) {
       parts.push(`Last refresh: ${new Date(s.last_refresh_at * 1000).toLocaleString()}${s.last_refresh_rows != null ? ` (${s.last_refresh_rows} rows)` : ""}`);
     }
-    return _taskCardHtml(s.feature, status, parts.join(" — "));
+    const card = _taskCardHtml(s.feature, status, parts.join(" — "));
+    if (!s.run_now_url) return card;
+    // Schedulers that can also be started by hand (CORP SKU Review, 2026-12-07)
+    return `<div>${card}<div style="margin:4px 0 8px;text-align:right;">
+              <button type="button" class="text-xs sched-run-now" data-url="${escapeHtml(s.run_now_url)}"
+                      ${s.running_now ? "disabled" : ""}
+                      style="font-weight:600;padding:4px 10px;border:1px solid #c9ced6;border-radius:6px;">Run now</button>
+            </div></div>`;
   }
+  document.addEventListener("click", async (e) => {
+    const btn = e.target.closest && e.target.closest(".sched-run-now");
+    if (!btn) return;
+    btn.disabled = true;
+    try {
+      await api(btn.dataset.url, { method: "POST" });
+      btn.textContent = "Started";
+      setTimeout(_loadTasksRunning, 1500);
+    } catch (err) {
+      btn.disabled = false;
+      alert(err.message || String(err));
+    }
+  });
 
   async function _loadTasksRunning() {
     let data;
@@ -4647,7 +4667,9 @@
         await _fetchVerdictPage(currentTab, state.analyticsRun.page || 1);
       }
 
-      // Poll while the catalog search or scorer pipeline is active (or a post-run AI step runs).
+      // Poll while the catalog search or scorer pipeline is active (or a post-run AI step, the AI
+      // check, or the Eligibility & Storage check runs -- that one was missing, so its bar froze
+      // until a reload: the render scheduled a poll and this line cancelled it).
       _clearAnalyticsRunPoll();
       if (_runIsActive(j.run || {}) || (j.run || {}).post_ai_status === "running"
           || (j.run || {}).ai_check_status === "Running"

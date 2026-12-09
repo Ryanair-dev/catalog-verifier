@@ -502,6 +502,7 @@ def _upsert_candidate(
         extracted=extracted, sources=sources,
     )
     scores["scorer_verdict"] = verdict
+    verdict = _cap_broad_only(verdict, scores, sources)
     conf = scores["confidence_score"]
 
     # amz_pack = vendor units per Amazon sale (services/analytics/pack_multiplier.py, 2026-11-24):
@@ -561,6 +562,9 @@ def _upsert_candidate(
             except (TypeError, ValueError):
                 prev_sources = []
             merged = list(dict.fromkeys([*prev_sources, *sources]))  # dedupe, keep order
+            if verdict == "review" and scores.get("broad_search_only") and set(merged) != {BROAD_TITLE_SOURCE}:
+                verdict = scores.get("scorer_verdict") or verdict     # also found by a real search: no cap
+                scores.pop("broad_search_only", None)
             previous_confidence = float(existing["confidence"] or 0)
             try:
                 previous_data = json.loads(existing["data_json"] or "{}")
@@ -577,6 +581,7 @@ def _upsert_candidate(
                 scores.pop("category_mismatch", None)
                 scores.pop("media_format_mismatch", None)
                 normalized = previous_data.get("amazon") or normalized
+            verdict = _cap_broad_only(verdict, scores, merged)
             data_json = json.dumps({
                 "asin": asin,
                 "scores": scores,
@@ -1187,6 +1192,19 @@ _QTY_NOISE_RE = re.compile(
 )
 
 
+BROAD_TITLE_SOURCE = "Title (broad)"
+
+
+def _cap_broad_only(verdict: str, scores: dict, sources: list[str]) -> str:
+    """A listing found ONLY by the broad title query (brand + product type + size) is never auto-approved:
+    its vague title passes the scorers without contradicting anything (Biofreeze test 2026-12-08: a Triple
+    Target roll-on and a generic 4 oz spray got approved).  It goes to Review instead."""
+    if verdict == "verified" and sources and all(s == BROAD_TITLE_SOURCE for s in sources):
+        scores["broad_search_only"] = True
+        return "review"
+    return verdict
+
+
 def _clean_search_query(text: str) -> str:
     """Strip pack/size noise from a vendor title so Amazon's keyword search
     matches on the real product words (e.g. 'VASELINE SPRAY 6/6.5oz ALOE' →
@@ -1284,6 +1302,10 @@ def _tier3_title(
     """
     extracted_brands = extracted_brands or {}
     term_to_rows: dict[str, list[int]] = {}
+    # Broader second query per row: brand + product type + size ("Biofreeze roll-on 3 oz").  The AI
+    # keyword keeps descriptors like "Professional" / "Colorless" / "360" that many Amazon titles leave
+    # out, so those listings never came back (Biofreeze test 2026-12-08: 2 of 3 missed listings).
+    broad_to_rows: dict[str, list[int]] = {}
     for r in rows:
         ext = extracted_brands.get(r.row_idx) or {}
         brand = ext.get("brand") or r.brand or ""
@@ -1292,6 +1314,13 @@ def _tier3_title(
 
         if keyword:
             term = keyword
+            ptype = str(ext.get("product_type") or "").strip()
+            if brand and ptype:
+                specs = str(ext.get("keyword_specs") or "").strip()
+                size = specs[len(keyword):].strip() if specs.lower().startswith(keyword.lower()) else ""
+                broad = " ".join(p for p in (brand, ptype, size) if p)
+                if broad.lower() != keyword.lower():
+                    broad_to_rows.setdefault(broad, []).append(r.row_idx)
         elif cleaned:
             # brand + cleaned title (don't duplicate the brand if the title
             # already leads with it).
@@ -1310,7 +1339,7 @@ def _tier3_title(
         term_to_rows.setdefault(term, []).append(r.row_idx)
 
     out: dict[int, list[dict]] = {}
-    terms = list(term_to_rows.items())
+    terms = list(term_to_rows.items()) + [(t, ri) for t, ri in broad_to_rows.items() if t not in term_to_rows]
     total_terms = len(terms)
     for i, (term, row_idxs) in enumerate(terms):
         if run_id and _check_control(run_id):
@@ -1319,7 +1348,9 @@ def _tier3_title(
             _update_progress(run_id, done=i, total=total_terms)
         page_token = None
         collected: list[dict] = []
-        limit = _page_limit(max_pages)
+        # The broad query only needs page 1 (the listings it exists for sat at positions 5-6); more pages
+        # just add vague listings to Review.
+        limit = 1 if term not in term_to_rows else _page_limit(max_pages)
         page = 0
         while True:
             try:
@@ -1336,8 +1367,13 @@ def _tier3_title(
             if not page_token or (limit is not None and page >= limit):
                 break
             time.sleep(PAGE_SLEEP)
+        is_broad = term not in term_to_rows
         for ri in row_idxs:
-            out.setdefault(ri, []).extend(collected)
+            out.setdefault(ri, []).extend({**it, "_broad_only": True} if is_broad else it for it in collected)
+    for ri, items in out.items():              # a listing found by both queries counts once (main query wins)
+        items.sort(key=lambda it: bool(it.get("_broad_only")))
+        seen: set[str] = set()
+        out[ri] = [it for it in items if not (it.get("asin") in seen or seen.add(it.get("asin")))]
     return out
 
 
@@ -1594,6 +1630,7 @@ def _rescore_pipeline(
                 mode=rescore_mode,
             )
             scores["scorer_verdict"] = verdict
+            verdict = _cap_broad_only(verdict, scores, sources_list)
             conf = scores["confidence_score"]
  
             # Re-extract sales_rank from the stored _raw SP-API payload when
@@ -2101,6 +2138,19 @@ def _note_step_crash(run_id: int, step: str, exc: BaseException) -> None:
         log.exception("Could not save the AI notice for run %s", run_id)
 
 
+def _note_title_cleanup_failure(run_id: int, exc: BaseException) -> None:
+    """Some title batches failed even after retries (the rest were kept): say how many, not 'skipped'."""
+    failed = getattr(exc, "failed_titles", None)
+    if failed is None:
+        _note_step_crash(run_id, "Amazon title cleanup", exc)
+        return
+    try:
+        _add_ai_notice(run_id, "Amazon title cleanup", "left some titles uncleaned", "this app", failed,
+                       detail=str(exc)[:300], skipped=False)
+    except Exception:  # noqa: BLE001
+        log.exception("Could not save the AI notice for run %s", run_id)
+
+
 def _ping_anthropic() -> str:
     """One tiny request to Claude (1 output token, no retries, short timeout) before a run's Claude steps start:
     '' when Claude answers, else the error text.  Costs a fraction of a cent; saves a run from sitting on calls
@@ -2267,11 +2317,17 @@ def _run_pipeline(
                         if title in cleaned:
                             item["matching_title"] = cleaned[title]
             except Exception as exc:
+                cleaned = getattr(exc, "partial", None) or {}   # PartialCleanup: keep the batches that worked
                 log.exception(
-                    "Amazon-title cleanup failed for run %s; using original titles",
-                    run_id,
+                    "Amazon-title cleanup failed for run %s; %d title(s) cleaned, the rest keep the original",
+                    run_id, len(cleaned),
                 )
-                _note_step_crash(run_id, "Amazon title cleanup", exc)
+                _note_title_cleanup_failure(run_id, exc)
+            for items in candidates_by_row.values():
+                for item, _ in items:
+                    title = (item.get("title") or "").strip()
+                    if title in cleaned:
+                        item["matching_title"] = cleaned[title]
  
         # ------------------------------------------------------------------ #
         # Helper: check for pause/stop after each major step
@@ -2462,7 +2518,8 @@ def _run_pipeline(
             )
             for ri, items in tier3.items():
                 for it in items:
-                    candidates_by_row.setdefault(ri, []).append((it, "Title"))
+                    candidates_by_row.setdefault(ri, []).append(
+                        (it, BROAD_TITLE_SOURCE if it.pop("_broad_only", False) else "Title"))
             _clean_candidate_titles()
             _vet_and_store(
                 run_id, [r for r in source_rows if r.row_idx in tier3],
@@ -3007,13 +3064,14 @@ def _clean_titles_for(run_id: int, items: list[tuple[dict, str]]) -> None:
         from services.analytics.data_cleaning.amazon_title_cleaner import clean_amazon_titles
         with _ai_step(run_id, "Amazon title cleanup"):
             cleaned = clean_amazon_titles(titles, run_id=run_id)
-        for it, _ in items:
-            t = (it.get("title") or "").strip()
-            if t in cleaned:
-                it["matching_title"] = cleaned[t]
-    except Exception as exc:  # noqa: BLE001 - the original titles are used
+    except Exception as exc:  # noqa: BLE001 - titles that weren't cleaned keep the original
+        cleaned = getattr(exc, "partial", None) or {}
         log.exception("Amazon-title cleanup failed for run %s (post-run search)", run_id)
-        _note_step_crash(run_id, "Amazon title cleanup", exc)
+        _note_title_cleanup_failure(run_id, exc)
+    for it, _ in items:
+        t = (it.get("title") or "").strip()
+        if t in cleaned:
+            it["matching_title"] = cleaned[t]
 
 
 def _post_verifier_job(run_id: int, stop: threading.Event) -> None:

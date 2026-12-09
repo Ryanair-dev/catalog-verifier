@@ -16,6 +16,13 @@ Analyzes a received (or about-to-be-received) SellerCloud Purchase Order's FBA/F
 
 ## Changelog
 
+**2026-12-03** — A watched PO's split is now watched too (53973 -> 53995 got no report).
+- User: "the po analytics 53973 was split to 53995 but we didnt receive a po analytics even though it was received on the second".
+- Found: 53973 was watched (recipients Raian + Avi), but its own Inbound Shipments item sits at "Back Order" with no ETA, so it never became due. The split 53995 is a SEPARATE board item (ETA 12-02, arrived 12-02, "Invoice Uploaded") and wasn't on the watchlist; `gather()` already follows splits when building a report, but `check_and_trigger()` only reads the watched PO's own item for "when".
+- `services/azure_sql.py find_split_children(po_ids)`: one `sellercloud.Purchase.SplittedFromPOId IN (...)` query for many POs (74 watched POs: 4.4 s). `services/po_automation.py watch_split_pos()`: at the start of each check cycle, every split (and split of a split, 3 levels) of a watched PO is added to the watchlist with the parent's recipients override and note "split of N"; best-effort (Azure error = no new splits this cycle). From then on the split is tracked on its own Monday ETA by the normal rule.
+- Live impact checked before deploying: 18 unwatched splits found; only 53995 (ETA 12-02) and 53987 (split of 53940, Cencora, ETA 12-04) fall in the send window — the rest are past it or Received/Cancelled, so they're just tracked. User approved restarting (which also put Kate's PR #14 live). Correction: the check runs only at 12:00 ET (`next_run_time`), not after a restart, so it was triggered with Check now at 08:55: 20 splits added (incl. new 53998/53999), 4 sent — 53995 + 53987 (split rule) and 51027 + 52568 (ordinary watched POs, ETA 12-04, i.e. the same noon cycle's sends ~3 h early).
+- Verified: new `tests/test_po_watch_splits.py` (split + split-of-split inherit recipients; Azure failure harmless); 64 tests pass.
+
 **2026-11-27b** — Adding a PO to Awaiting Analysis: ~11 s -> ~2 s.
 - User: "why does it take a while to add a po to await analysis?"
 - Found (timed live): `POST /po-analytics/automation/watchlist` waits on `po_automation.refresh_tracking_for`, which called `monday_eta.fetch_inbound_items()` = the WHOLE Inbound Shipments board (4,470 items pivoted from `monday.column_values`, 7.8 s) plus a fresh Azure AD token + connect (3.1 s), just to read the added PO's ETA.

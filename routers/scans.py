@@ -250,7 +250,7 @@ async def create_scan(
     if scoring_method not in SCORING_METHODS:
         raise HTTPException(
             status_code=400,
-            detail="scoring_method must be one of: weighted, cascade, classifier",
+            detail="scoring_method must be one of: weighted, cascade, classifier, old",
         )
 
     data = await read_upload_limited(catalog_file)

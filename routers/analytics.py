@@ -24,6 +24,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import sqlite3
 from statistics import median
 from typing import Any
@@ -2184,14 +2185,22 @@ async def create_analytics_run(
     # while also never merging two genuinely different SKUs that share a case UPC.
     # Only when there is NO UPC do we fall back to Item ID — and even then we pair
     # it with the title so a low-cardinality Item ID can't collapse the file.
+    # Same UPC but a different SIZE in the title is a different product (Biofreeze reuses one UPC for its
+    # 3 oz and 2.5 oz roll-ons; the 2.5 oz line was merged away and never searched, 2026-12-08). Lines
+    # that differ only in case pack ("144 (12x12)/3 oz." vs "24 (8x3)/3 oz.") still merge.
+    _SIZE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(fl\.?\s*oz|oz|ml|l|g|kg|lbs?|ct|count)\b", re.I)
+
+    def _size_sig(title):
+        return tuple(sorted({f"{float(n):g}{re.sub(r'[^a-z]', '', u.lower())}" for n, u in _SIZE_RE.findall(title or "")}))
+
     def _dedup_key(r):
         norm_upc   = r.upc.strip()
         norm_id    = r.itemid.strip().upper().replace("-", "").replace(" ", "")
         norm_title = r.title.strip().lower()
         if norm_upc and norm_id:
-            return ("upc+id", norm_upc, norm_id)
+            return ("upc+id", norm_upc, norm_id, _size_sig(r.title))
         if norm_upc:
-            return ("upc", norm_upc)
+            return ("upc", norm_upc, _size_sig(r.title))
         if norm_id and norm_title:
             return ("id+title", norm_id, norm_title)
         if norm_id:

@@ -160,6 +160,37 @@ def get_watchlist() -> list[dict]:
     return out
 
 
+def watch_split_pos(watchlist: list[dict]) -> list[int]:
+    """Add every split of a watched PO to the watchlist (same recipients override), so it's
+    tracked on ITS OWN Monday item. A split is a separate Inbound Shipments item with its own
+    ETA, while the parent often sits at "Back Order" with no ETA forever -- PO 53973 -> split
+    53995 arrived 12-02 and no report went out (2026-12-03). Follows splits of splits.
+    Best-effort: an Azure error just means no new splits this cycle."""
+    from services import azure_sql
+    override = {w["po_number"]: w.get("recipients_override") for w in watchlist}
+    known, frontier, added = set(override), list(override), []
+    try:
+        for _ in range(3):                         # parent -> split -> split of a split
+            children = azure_sql.find_split_children(frontier)
+            frontier = []
+            for parent, kids in children.items():
+                for kid in kids:
+                    if kid in known:
+                        continue
+                    known.add(kid)
+                    override[kid] = override.get(parent)
+                    add_to_watchlist([kid], note=f"split of {parent}", recipients=override[kid])
+                    added.append(kid)
+                    frontier.append(kid)
+            if not frontier:
+                break
+    except Exception:  # noqa: BLE001
+        log.exception("[po_automation] split lookup failed")
+    if added:
+        log.info("[po_automation] watching split PO(s) %s", added)
+    return added
+
+
 def add_to_watchlist(po_numbers: list[int], note: str = "", recipients: list[str] | None = None) -> int:
     """Adds PO numbers to the watchlist (no-op for ones already present,
     other than updating their recipients). `recipients=None` means "don't
@@ -381,6 +412,11 @@ def check_and_trigger() -> dict:
     summary = {"checked": 0, "due": 0, "sent": 0, "errors": []}
     if not watch:
         return summary  # nothing saved to watch yet — don't touch Azure at all
+    added_splits = watch_split_pos(watchlist)
+    if added_splits:
+        summary["splits_added"] = added_splits
+        watchlist = get_watchlist()
+        watch = {w["po_number"] for w in watchlist}
 
     items = monday_eta.fetch_inbound_items()
     relevant = [it for it in items if it.get("po_number") in watch]
