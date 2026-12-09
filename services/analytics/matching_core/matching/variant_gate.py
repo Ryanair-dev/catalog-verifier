@@ -98,12 +98,29 @@ def _rests_on_ai(reason: str, vendor: dict[str, dict], amazon: dict[str, dict]) 
                for b in _REASON_BOX.get(reason, ()))
 
 
+def _amazon_field_only(reason: str, amazon: dict[str, dict]) -> bool:
+    """True when the Amazon side of a flavor/scent reason was read ONLY from Amazon's own data
+    field, not from the listing title.  Those fields are often wrong (a honey listing whose flavor
+    field says 'Pineapple'), so alone they send the pair to Review, never to rejection (2026-12-09)."""
+    if reason not in ("flavor_mismatch", "scent_mismatch"):
+        return False
+    for b in _REASON_BOX.get(reason, ()):
+        box = amazon.get(b) or {}
+        if not box:
+            continue
+        sources = {box.get("source"), *(x.get("source") for x in box.get("also") or [])}
+        if "title" not in sources:
+            return True
+    return False
+
+
 def gate_from_boxes(vendor: dict[str, dict], amazon: dict[str, dict],
                     barcode_confirmed: bool = False, brand_conflict: bool = False,
                     categories: dict[str, str] | None = None,
                     line_conflict: str | None = None, line_strong: bool = True,
                     variant_confirmed: bool | None = None,
-                    mpn_confirmed: bool = False) -> dict[str, Any]:
+                    mpn_confirmed: bool = False,
+                    pack_explained: bool = False) -> dict[str, Any]:
     """variant_confirmed: the exact variant is proven (a matching UPC, or a part number that only one row of the
     vendor file has); then "the listing states X, the vendor row does not" is no reason to hold the pair back."""
     if variant_confirmed is None:
@@ -144,7 +161,13 @@ def gate_from_boxes(vendor: dict[str, dict], amazon: dict[str, dict],
             # (matching barcode, unique part number, or the file's only product of its kind)
             soft.append("color_name_differs")
     if boxes.get("units") == "mismatch":
-        hard.append("count_mismatch")
+        if pack_explained:
+            # the pack module is SURE the listing is N of the vendor's item (its title and fields
+            # agree, or a person confirmed it): the count difference IS the pack, not a conflict
+            # (Cencora 2026-12-07: consistent 4-packs were parked at 35 or rejected at 29)
+            boxes["units"] = "pack_explained"
+        else:
+            hard.append("count_mismatch")
     # flavor / scent / shade only count in product categories where they can really vary
     if boxes.get("flavor") == "mismatch" and (allowed is None or "flavor" in allowed):
         hard.append("flavor_mismatch")
@@ -153,6 +176,12 @@ def gate_from_boxes(vendor: dict[str, dict], amazon: dict[str, dict],
     if ("shade" in allowed if allowed is not None else True) and (
             boxes.get("shade_code") == "mismatch" or boxes.get("tone") == "mismatch"):
         hard.append("shade_mismatch")
+    # a flavor/scent that exists only in Amazon's data field (not in the listing title) never rejects
+    # on its own: those fields are often junk, so the difference is a question for a person
+    field_only = [r for r in hard if _amazon_field_only(r, amazon)]
+    if field_only:
+        hard = [r for r in hard if r not in field_only]
+        soft.extend(r for r in field_only if r not in soft)
     # an AI-derived value (unabbreviation agent) never rejects on its own: such a difference needs a person
     ai_only = [r for r in hard if _rests_on_ai(r, vendor, amazon)]
     if ai_only:
@@ -176,7 +205,8 @@ def gate_from_boxes(vendor: dict[str, dict], amazon: dict[str, dict],
 
 
 def gate_for_pair(source: dict, normalized: dict, extracted: dict | None,
-                  barcode_confirmed: bool = False) -> dict[str, Any] | None:
+                  barcode_confirmed: bool = False,
+                  pack_explained: bool = False) -> dict[str, Any] | None:
     """For the analytics pipeline: source = the vendor row dict (title, brand, raw columns),
     normalized = the Amazon item, extracted = the saved AI fields.  Never raises."""
     try:
@@ -201,7 +231,8 @@ def gate_for_pair(source: dict, normalized: dict, extracted: dict | None,
                       or bool(index and index.sole_product(source.get("title"),
                                                            source.get("brand") or (extracted or {}).get("brand"))))
         return gate_from_boxes(v["fields"], a["fields"], barcode_confirmed, conflict, categories, line, strong,
-                               variant_confirmed=variant_ok, mpn_confirmed=part_number_ok)
+                               variant_confirmed=variant_ok, mpn_confirmed=part_number_ok,
+                               pack_explained=pack_explained)
     except Exception:  # noqa: BLE001 - a failure here must never break a run
         return None
 

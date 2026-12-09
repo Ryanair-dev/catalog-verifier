@@ -1,5 +1,17 @@
 """
 Compare manually-found pairs (an answer sheet) with an offer and/or a tool export — any offer.
+
+It replaces check_export_against_asins.py (which was written around the Biofreeze sheet):
+the columns and the sheet are found automatically, so any vendor's answer sheet works.
+
+    # before a run: which offer items have a manual answer, and do the files belong together?
+    python scripts/check_answers.py <answer sheet .xlsx> --offer <offer .xlsx>
+
+    # after a run: where did every manual pair land in the tool's export?
+    python scripts/check_answers.py <answer sheet .xlsx> --export <tool export .xlsx>
+
+    # both at once, plus a per-pair CSV:
+    python scripts/check_answers.py answers.xlsx --offer offer.xlsx --export export.xlsx --csv report.csv
 """
 from __future__ import annotations
 
