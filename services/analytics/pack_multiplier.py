@@ -260,8 +260,20 @@ def compute(source: dict, amazon: dict, extracted: dict | None = None) -> dict:
         return done_(guess, NOT_SURE, src, "Not sure what one vendor unit is.")
     amazon_says_more = (a_eaches or 1) > 1 or (a_mult or 1) > 1 or (uc or 1) > 1 or (pack_field or 1) > 1
     if vendor_said_nothing and amazon_says_more:
-        return done_(guess, NOT_SURE, src,
-                     "The vendor title gives no count, so we can't tell how many vendor units one sale uses.")
+        # A vendor title with no count sells ONE unit (a case or box would say so - the UOM column
+        # and 'case of' wording are caught above as 'vendor unclear').  So the listing's own count IS
+        # the pack, same as the answer sheet reads it (Cencora Tiger Balm 3-packs, 2026-12-09).
+        # Amazon contradicting itself still stays cautious:
+        if fields_conflict:
+            return done_(title_est or field_est, NOT_SURE, src,
+                         f"Amazon's fields disagree: its count field says {from_count}, "
+                         f"its pack field says {from_pack}.")
+        if title_est and field_est and title_est != field_est:
+            return done_(title_est, NOT_SURE, "title",
+                         f"Title says {title_est}, Amazon fields say {field_est}.")
+        return done_(guess, PROBABLY, src,
+                     "The vendor title gives no count, so one vendor unit is assumed; "
+                     "the listing's own count is the pack.")
     if fields_conflict:
         return done_(title_est or field_est, NOT_SURE, src,
                      f"Amazon's fields disagree: its count field says {from_count}, its pack field says {from_pack}.")

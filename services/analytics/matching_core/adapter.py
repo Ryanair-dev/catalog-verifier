@@ -273,8 +273,13 @@ def _score_old(
         f"Brand: {scores.get('brand_score', 0)} of 70",
         f"Product type: {scores.get('product_type_similarity', 0)} of 20",
         f"Part number: {scores.get('mpn_score', 0)} of 10",
-        "UPC exact match: " + ("yes (automatic 100)" if scores.get("upc_match") else "no"),
     ]
+    # medical: barcodes are not an identifier there, so an unmatched UPC is not worth a line;
+    # a MATCHED one still shows, because it is what made the score 100
+    if scores.get("upc_match"):
+        factors.append("UPC exact match: yes (automatic 100)")
+    elif mode != "medical":
+        factors.append("UPC exact match: no")
     if hits:
         factors.append("Contradictions: " + ", ".join(h.removesuffix("_mismatch").replace("_", " ") for h in hits))
     summary = (f"Old scorer: {conf:.0f} of 100 (90+ Approved, 35+ Review). "
@@ -320,6 +325,11 @@ def score_pair(
         except Exception:  # noqa: BLE001 - no learned pairs available: the rule works as before
             family = None
         mpn_brand_match = bool(family)
+    pack_info = _pack_info(source, normalized, extracted)
+    # the pack module is SURE (the listing's title and fields both say N, or a person confirmed it):
+    # the count difference is EXPLAINED, so the variant gate must not call it a conflict (2026-12-07)
+    pack_explained = bool((pack_info.get("multiplier") or 1) > 1
+                          and pack_info.get("status") in ("confirmed", "sure", "probably"))
     if mpn_brand_match:
         result = MatchResult(
             offer_id=offer.offer_id,
@@ -331,24 +341,57 @@ def score_pair(
         )
         gate = None
     else:
+        if pack_explained:
+            # the pack is understood and carried in the multiplier, so the pack wording in the
+            # listing title ("Pack of 4") only drags title similarity down: compare without it
+            from services.analytics.data_cleaning.normalize import strip_pack_phrase
+            stripped = strip_pack_phrase(candidate.matching_title or candidate.title)
+            if stripped:
+                candidate = candidate.model_copy(update={"matching_title": stripped})
         result = score_models(offer, candidate, method=method, mode=mode)
         # Shared variant check on the unified attribute boxes: same for weighted, cascade, classifier.
         barcode_ok = bool(
             offer.upc and candidate.upc
             and upc_matches(normalize_upc(offer.upc), normalize_upc(candidate.upc))
         )
-        gate = (gate_for_pair(source, normalized, extracted, barcode_confirmed=barcode_ok)
+        gate = (gate_for_pair(source, normalized, extracted, barcode_confirmed=barcode_ok,
+                              pack_explained=pack_explained)
                 if unified_attrs_enabled() else None)
         if method == "cascade":
             result = _line_fit_upgrade(result, source, offer, candidate, gate)
             result = _title_trust_check(result, source, offer, candidate)
         if gate:
             result = apply_gate(result, gate)
+        # SAME BRAND, NO IDs TO VERIFY BY: a pack listing carries its own barcode, never the single
+        # unit's, so a pack of the right product often matches NO identifier at all and dies at the
+        # fallback score.  When the brand agrees, the variant gate sees no conflict (flavor, size,
+        # color all clear) and the titles are at least half-similar, a person should look at it
+        # instead - Review, never auto-approve (Cencora Tiger Balm 3-packs, 2026-12-09).
+        if (method == "cascade"
+                and result.verdict is Verdict.REJECTED
+                and "rule:fallback_fuzzy" in result.reasons        # every real rule failed, clean (no hard mismatch)
+                and not barcode_ok
+                and candidate_brand_matches(offer.brand, candidate.brand, candidate.manufacturer)
+                and (gate is None or not gate["hard"])
+                and float(result.signals.get("fuzzy") or 0) >= 50.0):
+            result = result.model_copy(update={
+                "verdict": Verdict.REVIEW,
+                "confidence": max(float(result.confidence), 40.0),
+                "reasons": list(result.reasons) + ["same_brand_no_ids_review"],
+            })
     # UPC differs, but brand + exact part number + title match: a likely match that needs a check.  With the
     # run's LLM verifier on it stays approved (the verifier audits every approval; flagged -> Review); without
     # it, nobody checks it, so it goes to Review.
     upc_unconfirmed = "upc_unconfirmed" in result.reasons
-    pack_info = _pack_info(source, normalized, extracted)
+    # MEDICAL supplies: the reorder/part number is the identifier everyone uses; vendor files carry
+    # case/box barcodes, so a differing UPC is normal there — not mentioned, not sent to Review
+    # (Hollister 97641-100, 2026-12-03).  CPG keeps the check: there a differing barcode often
+    # really is another variant.
+    if mode == "medical" and upc_unconfirmed:
+        upc_unconfirmed = False
+        result = result.model_copy(update={
+            "reasons": [r for r in result.reasons if r != "upc_unconfirmed"],
+        })
     # a MULTIPACK listing carries its own barcode, never the single unit's, so there a differing barcode is
     # expected and is no reason for a person to check (2026-11-30, BIOFREEZE: 2- and 3-packs held at 89)
     multipack = (pack_info.get("multiplier") or 1) > 1 and pack_info.get("status") in ("confirmed", "sure", "probably")
@@ -376,6 +419,13 @@ def score_pair(
     if isinstance(scores.get("explanation"), dict):
         scores["explanation"]["summary"] = f"{scores['explanation'].get('summary') or ''} Matcher build {MATCHER_BUILD}.".strip()
     scores["upc_unconfirmed_needs_check"] = needs_check
+    if "same_brand_no_ids_review" in result.reasons and isinstance(scores.get("explanation"), dict):
+        explanation = scores["explanation"]
+        explanation["summary"] = (
+            f"{explanation.get('summary') or ''} Same brand and nothing conflicts, but this listing "
+            "shows no barcode or part number to verify by (normal for packs) - sent to Review for a "
+            "human look."
+        ).strip()
     if upc_unconfirmed and result.verdict is not Verdict.REJECTED and isinstance(scores.get("explanation"), dict):
         note = ("UPC differs, but brand, part number and title match (one product can have several barcodes). "
                 + ("Sent to Review for a check; tick 'LLM approval verifier' to have AI check these "
@@ -399,7 +449,7 @@ def score_pair(
 
 # Shown at the end of every score's explanation ("Matcher build ..."), so an export always tells which code
 # scored it.  Bump it with every scoring change.
-MATCHER_BUILD = "2026-11-10a (matching brand and MPN is decisive)"
+MATCHER_BUILD = "2026-12-09 (same brand + no IDs to verify by -> Review, not rejected)"
 
 
 @lru_cache(maxsize=512)
@@ -505,7 +555,10 @@ def result_to_scores(
         names = (("upc", "UPC"), ("mpn", "part number"), ("brand", "brand"), ("title", "title"))
         used = [(label, signals[key]) for key, label in names if key in signals]
         set_aside = "upc_unconfirmed" in reasons           # UPC differs, left out (brand + part no + title)
-        missing = [label for key, label in names if key not in signals and not (set_aside and key == "upc")]
+        # a UPC both sides HAVE is never "missing": it was set aside (differs) — in medical mode
+        # silently, because there a differing barcode is normal (case vs unit codes, 2026-12-03)
+        missing = [label for key, label in names
+                   if key not in signals and not (key == "upc" and (set_aside or (offer.upc and candidate.upc)))]
         total = sum(value for _, value in used)
         summary = (
             "Weighted: " + " + ".join(f"{label} {value:.1f}" for label, value in used)

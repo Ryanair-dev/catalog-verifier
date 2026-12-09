@@ -61,6 +61,9 @@ from services.analytics.runner import (
 from services.analytics.matching_core.adapter import SCORING_METHODS, score_pair
 from services.analytics.parser import SourceRow as _SourceRow
 from services.analytics.ai_check import start_ai_check, stop_ai_check, is_running as ai_check_running, estimate_cost as ai_check_cost
+from services.analytics.vision_check import (start_vision_check, stop_vision_check,
+                                             is_running as vision_running,
+                                             estimate_cost as vision_cost, count_eligible as vision_count)
 from services.analytics.eligibility_check import (
     start_eligibility_check, stop_eligibility_check,
     is_running as elig_check_running, approved_review_asins,
@@ -234,6 +237,7 @@ def list_analytics_runs() -> list[dict[str, Any]]:
                    max_rank, min_rank, vetting_mode, scoring_method,
                    use_query_agent, use_llm_verifier, use_ai_reader, ai_notices,
                    ai_check_status, ai_check_done, ai_check_total,
+                   image_check_status, image_check_done, image_check_total,
                    elig_check_status, elig_check_done, elig_check_total,
                    created_at, updated_at
             FROM analytics_runs
@@ -257,6 +261,7 @@ def get_run_detail(
     verdict: str = "",
     max_rank: int = 0,
     ai_verdict: str = "",
+    image_verdict: str = "",
     search: str = "",
 ) -> dict[str, Any]:
     """
@@ -266,6 +271,9 @@ def get_run_detail(
               (or whose rank is unknown/null). Pass 0 to disable.
     ai_verdict: when set (approve|reject|uncertain), filter candidates by
                 ai_verdict and return ai_filtered_count in the response.
+    image_verdict: when set, only candidates the AI image check answered
+      ("problems": only 'different' and 'cant_tell' rows):
+                "checked" = any answer, or one of same|different|cant_tell|no_image|error.
     search: when set, filter candidates server-side by ASIN (exact, case-insensitive)
             or by partial match against the amazon title stored in data_json.
     """
@@ -354,6 +362,9 @@ def get_run_detail(
         if _run_min_r > 0:
             _run_rank_clause += f" AND sales_rank IS NOT NULL AND sales_rank >= {_run_min_r}"
         ai_clause     = "AND ai_verdict=?" if ai_verdict else ""
+        image_clause  = ("AND image_verdict IS NOT NULL" if image_verdict == "checked"
+                         else "AND image_verdict IN ('different','cant_tell')" if image_verdict == "problems"
+                         else "AND image_verdict=?" if image_verdict else "")
         # Server-side search: exact ASIN match first; otherwise title LIKE.
         # The amazon title lives inside data_json — use json_extract so we
         # don't need to load the full blob.  ASIN column is indexed so the
@@ -365,6 +376,7 @@ def get_run_detail(
         select_cols = (
             "row_idx, asin, sources, confidence, verdict, amz_pack, "
             "sales_rank, review_status, ai_verdict, ai_reasoning, "
+            "image_verdict, image_reason, "
             "eligibility_status, storage_fee, storage_fee_peak, data_json"
         )
 
@@ -376,6 +388,8 @@ def get_run_detail(
                 p.append(int(max_rank))
             if ai_verdict:
                 p.append(str(ai_verdict))
+            if image_verdict and image_verdict not in ("checked", "problems"):
+                p.append(str(image_verdict))
             if search:
                 p.append(search)                        # exact ASIN match
                 p.append(f"%{search.replace('%','\\%').replace('_','\\_')}%")  # LIKE title
@@ -383,7 +397,7 @@ def get_run_detail(
             return p
 
         verdict_clause = "AND verdict=?" if verdict else ""
-        where = f"WHERE run_id=? {verdict_clause} {_run_rank_clause} {rank_clause} {ai_clause} {search_clause}"
+        where = f"WHERE run_id=? {verdict_clause} {_run_rank_clause} {rank_clause} {ai_clause} {image_clause} {search_clause}"
 
         # Total count for this filter combination (used for pagination when
         # ai_verdict is active so the client knows the real total).
@@ -444,9 +458,12 @@ def get_run_detail(
     # dedup (e.g. same item with different UPCs) or a genuine ambiguous match.
     with database._connect() as conn:
         conn.row_factory = sqlite3.Row
+        # Only rows where the listing is Approved or in Review: the same ASIN correctly REJECTED under
+        # other rows (the other catheter sizes, the other pack counts) is the system working, not a conflict
+        # (03.12; the badge used to count every candidate row and cried wolf on clean approvals)
         all_asin_rows = conn.execute(
             f"SELECT DISTINCT asin, row_idx FROM analytics_candidates "
-            f"WHERE run_id=? {_run_rank_clause}",
+            f"WHERE run_id=? AND verdict IN ('verified', 'review') {_run_rank_clause}",
             (run_id,),
         ).fetchall()
     asin_to_rows: dict[str, list[int]] = {}
@@ -733,6 +750,8 @@ def get_run_detail(
         try:                                   # sub-brands this run learned or used (brand_families.py)
             from services.analytics.brand_families import pairs_for_run
             resp["learned_brands"] = pairs_for_run(run_id)
+            from services.analytics.ai_cost import run_costs
+            resp["ai_cost"] = run_costs(run_id)
         except Exception:  # noqa: BLE001
             log.exception("Could not list learned sub-brands for run %s", run_id)
             resp["learned_brands"] = []
@@ -1235,6 +1254,42 @@ def delete_analytics_run(run_id: int) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 
 
+@router.get("/runs/{run_id}/vision_check/estimate")
+def vision_check_estimate(run_id: int) -> dict[str, Any]:
+    """Cost / time estimate for the AI image check: approved pairs minus barcode-confirmed ones."""
+    est = vision_cost(vision_count(run_id))
+    est["already_running"] = vision_running(run_id)
+    return est
+
+
+@router.post("/runs/{run_id}/vision_check")
+def start_vision_check_endpoint(run_id: int) -> dict[str, Any]:
+    """Start the AI image check of this run's approvals in a background thread."""
+    with database._connect() as conn:
+        conn.row_factory = sqlite3.Row
+        if not conn.execute("SELECT id FROM analytics_runs WHERE id=?", (run_id,)).fetchone():
+            raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
+    if vision_running(run_id):
+        return {"ok": True, "already_running": True}
+    from services.analytics.runner import post_run_ai_running
+    if post_run_ai_running(run_id) or ai_check_running(run_id):
+        raise HTTPException(status_code=400, detail="Another AI step is running for this run; wait for it to finish")
+    start_vision_check(run_id)
+    return {"ok": True, "started": True}
+
+
+@router.post("/runs/{run_id}/vision_check/stop")
+def stop_vision_check_endpoint(run_id: int) -> dict[str, Any]:
+    """Stop the AI image check (answers found so far are kept)."""
+    running = vision_running(run_id)
+    stop_vision_check(run_id)
+    if not running:        # orphan guard, like ai_check: clear a stale 'Running' after a server restart
+        with database._LOCK, database._connect() as conn:
+            conn.execute("UPDATE analytics_runs SET image_check_status='Stopped' "
+                         "WHERE id=? AND image_check_status='Running'", (run_id,))
+    return {"ok": True}
+
+
 @router.get("/runs/{run_id}/ai_check/estimate")
 def ai_check_estimate(run_id: int, verdict: str = "review") -> dict[str, Any]:
     """Return cost/time estimate for running AI check on candidates of this run.
@@ -1374,6 +1429,26 @@ def stop_eligibility_endpoint(run_id: int) -> dict[str, Any]:
 
 
 # ── Learned sub-brands (Hygea -> PDI ...) ─────────────────────────────────────
+@router.get("/ai_cost/month")
+def ai_cost_month() -> dict[str, Any]:
+    """This calendar month's real AI spend across all runs: {"total": $, "openai": $}."""
+    from services.analytics.ai_cost import month_costs
+    return month_costs()
+
+
+@router.post("/brand_families/add")
+def add_brand_family(body: dict = Body(...)) -> dict[str, Any]:
+    """Body: {"sub_brand": "JOBST", "parent_brand": "Essity"}.  A pair the person adds by hand;
+    re-score a run to apply it there."""
+    from services.analytics.brand_families import add_pair_manual
+    try:
+        return {"ok": True, **add_pair_manual(str(body.get("sub_brand") or ""),
+                                              str(body.get("parent_brand") or ""),
+                                              str(body.get("note") or ""))}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @router.post("/brand_families/remove")
 def remove_brand_family(body: dict = Body(...)) -> dict[str, Any]:
     """Body: {"sub_key": "hygea", "parent_key": "pdi"}.  The pair is never used or learned again;
@@ -1822,6 +1897,7 @@ def export_analytics_run(
             f"""
             SELECT row_idx, asin, confidence, verdict, sales_rank, amz_pack,
                    eligibility_status, storage_fee, storage_fee_peak,
+                   image_verdict, image_reason,
                    COALESCE(
                        json_extract(data_json, '$.amazon.title'), ''
                    ) AS amz_title,
@@ -1886,6 +1962,7 @@ def export_analytics_run(
     ] + (["Amazon Item Name"] if run_d.get("clean_amazon_titles") else []) + [
         "Amazon Brand", "Units in listing", "Vendor units per sale (AMZ Pack)", "Pack status", "Pack why",
         "BSR", "Confidence", "Scorer verdict",
+        "Image check", "Image check reason",
         "Approval Status", "Storage Fee/unit/mo", "Storage Fee/unit/mo (Q4 peak)",
     ] + pt_cols  # Scorer / Scoring explanation / family columns removed at the user's request (2026-11-25)
  
@@ -1920,6 +1997,8 @@ def export_analytics_run(
             c["sales_rank"] if c["sales_rank"] is not None else "",
             round(float(c["confidence"] or 0), 1),
             score_data.get("scoring_verdict") or "",
+            c["image_verdict"] or "",                # blank until the AI image check is run
+            c["image_reason"] or "",
             c["eligibility_status"] or "",           # blank until the eligibility check is run
             c["storage_fee"] if c["storage_fee"] is not None else "",
             c["storage_fee_peak"] if c["storage_fee_peak"] is not None else "",
@@ -2212,7 +2291,7 @@ def analytics_quick_search(body: dict = Body(...)) -> dict[str, Any]:
       title:        Product title for keyword search
       brand:        Brand name applied to every candidate during scoring
       vetting_mode: "cpg" | "medical"  (default "cpg")
-      scoring_method: "weighted" | "cascade" | "classifier"  (default "weighted"; the same matcher as a run)
+      scoring_method: "weighted" | "cascade" | "classifier" | "old"  (default "weighted"; the same matcher as a run)
       max_rank:     int — BSR cap  (0 = disabled)
       min_rank:     int — BSR floor (0 = disabled)
     """
