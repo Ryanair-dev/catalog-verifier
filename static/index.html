@@ -1945,6 +1945,10 @@
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>
             Turba FBM
           </button>
+          <button class="lib-type-tab" data-reports-tab="ai-costs" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+            AI Costs
+          </button>
         </div>
 
         <div id="reports-tab-po-pnl" style="padding:18px 24px 32px;display:flex;flex-direction:column;gap:16px;">
@@ -2102,6 +2106,62 @@
             </div>
           </div>
         </div><!-- /reports-tab-turba-fbm -->
+
+        <div id="reports-tab-ai-costs" class="hidden" style="padding:18px 24px 32px;display:flex;flex-direction:column;gap:16px;">
+          <div class="rpt-scope-chip" style="align-self:flex-start;">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+            What the AI actually cost — real token counts from every call, priced at the providers' rates.
+            <span id="rpt-ai-status" style="color:#94a3b8;margin-left:6px;"></span>
+          </div>
+
+          <!-- 1. This month + provider split -->
+          <div style="display:flex;gap:16px;flex-wrap:wrap;">
+            <div class="card" style="padding:16px 20px;min-width:200px;">
+              <div class="text-xs" style="color:#6b7480;">This month, total</div>
+              <div id="rpt-ai-month-total" style="font-size:28px;font-weight:700;color:#1e293b;">—</div>
+              <div class="text-xs" id="rpt-ai-month-split" style="color:#6b7480;margin-top:4px;"></div>
+            </div>
+            <div class="card" style="padding:16px 20px;min-width:200px;">
+              <div class="text-xs" style="color:#6b7480;">Average per run (last 15)</div>
+              <div id="rpt-ai-per-run" style="font-size:28px;font-weight:700;color:#1e293b;">—</div>
+              <div class="text-xs" style="color:#6b7480;margin-top:4px;">one offer checked ≈ this much</div>
+            </div>
+          </div>
+
+          <!-- 4. Daily trend -->
+          <div class="card" style="padding:16px 20px;">
+            <div class="font-semibold mb-2" style="color:#334155;">Last 30 days</div>
+            <div id="rpt-ai-days" style="display:flex;align-items:flex-end;gap:3px;height:90px;"></div>
+            <div class="text-xs" style="color:#94a3b8;margin-top:6px;">hover a bar for the day and amount</div>
+          </div>
+
+          <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start;">
+            <!-- 2. Who eats (this month, by step) -->
+            <div class="card rpt-table-card" style="flex:1;min-width:320px;padding:16px 20px;">
+              <div class="font-semibold mb-2" style="color:#334155;">Who eats — this month, by step</div>
+              <table class="rpt-table"><thead><tr>
+                <th>Step</th><th style="text-align:right;">Calls</th>
+                <th style="text-align:right;">Cost</th><th style="text-align:right;">of it OpenAI</th>
+              </tr></thead><tbody id="rpt-ai-steps-tbody"></tbody></table>
+            </div>
+            <!-- 3. Price of one offer -->
+            <div class="card rpt-table-card" style="flex:1;min-width:320px;padding:16px 20px;">
+              <div class="font-semibold mb-2" style="color:#334155;">Recent runs — what one offer costs</div>
+              <table class="rpt-table"><thead><tr>
+                <th>Run</th><th>When</th><th style="text-align:right;">AI cost</th>
+              </tr></thead><tbody id="rpt-ai-runs-tbody"></tbody></table>
+            </div>
+          </div>
+
+          <!-- Months table -->
+          <div class="card rpt-table-card" style="padding:16px 20px;">
+            <div class="font-semibold mb-2" style="color:#334155;">By month</div>
+            <table class="rpt-table"><thead><tr>
+              <th>Month</th><th style="text-align:right;">Claude</th>
+              <th style="text-align:right;">OpenAI</th><th style="text-align:right;">Total</th>
+            </tr></thead><tbody id="rpt-ai-months-tbody"></tbody></table>
+          </div>
+        </div><!-- /reports-tab-ai-costs -->
       </div><!-- /view-reports -->
 
     </main>
@@ -3331,7 +3391,7 @@
   <!-- Each script exactly once: a second app.js / create_po.js tag runs the whole app twice
        (two click handlers per button, e.g. two runs created per "Start run"). -->
   <script src="https://unpkg.com/@lottiefiles/lottie-player@2.0.8/dist/lottie-player.js"></script>
-  <script src="/static/app.js?v=97"></script>
+  <script src="/static/app.js?v=98"></script>
   <script src="/static/families.js?v=10"></script>
   <script src="/static/create_po.js?v=28"></script>
 </body>

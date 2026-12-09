@@ -8973,7 +8973,57 @@
     $$("#view-reports .lib-type-tab").forEach(t => t.classList.toggle("active", t.dataset.reportsTab === tab));
     $("#reports-tab-po-pnl")?.classList.toggle("hidden", tab !== "po-pnl");
     $("#reports-tab-turba-fbm")?.classList.toggle("hidden", tab !== "turba-fbm");
+    $("#reports-tab-ai-costs")?.classList.toggle("hidden", tab !== "ai-costs");
     if (tab === "turba-fbm") _loadReportsTurbaFbm();
+    if (tab === "ai-costs") _loadReportsAiCosts();
+  }
+
+  async function _loadReportsAiCosts() {
+    const status = $("#rpt-ai-status");
+    if (status) status.textContent = "Loading…";
+    try {
+      const j = await api("/api/analytics/ai_cost/report");
+      const months = j.months || [], steps = j.steps || [], runs = j.runs || [], days = j.days || [];
+      const usd = v => "$" + (v || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      // 1. this month + split
+      const cur = months[0] || { total: 0, openai: 0, anthropic: 0 };
+      $("#rpt-ai-month-total").textContent = usd(cur.total);
+      $("#rpt-ai-month-split").textContent = `Claude ${usd(cur.anthropic)} · OpenAI ${usd(cur.openai)}`;
+      // 3. average per run
+      const avg = runs.length ? runs.reduce((s, r) => s + (r.cost || 0), 0) / runs.length : 0;
+      $("#rpt-ai-per-run").textContent = usd(avg);
+      // 4. daily bars (plain divs, no chart lib)
+      const daysBox = $("#rpt-ai-days");
+      const maxDay = Math.max(0.0001, ...days.map(d => d.cost || 0));
+      daysBox.innerHTML = days.length ? days.map(d => {
+        const h = Math.max(3, Math.round((d.cost || 0) / maxDay * 86));
+        return `<div title="${escapeHtml(d.day)}: ${usd(d.cost)}" style="flex:1;max-width:22px;height:${h}px;` +
+               `background:#6366f1;border-radius:3px 3px 0 0;"></div>`;
+      }).join("") : `<div style="color:#94a3b8;">No AI calls in the last 30 days.</div>`;
+      // 2. steps
+      $("#rpt-ai-steps-tbody").innerHTML = steps.length ? steps.map(s => `
+        <tr><td style="font-weight:600;color:#1e293b;">${escapeHtml(s.step)}</td>
+        <td style="text-align:right;">${(s.calls || 0).toLocaleString()}</td>
+        <td style="text-align:right;">${usd(s.cost)}</td>
+        <td style="text-align:right;color:${(s.openai || 0) > 0 ? "#b45309" : "#94a3b8"};">${usd(s.openai)}</td></tr>`).join("")
+        : `<tr><td colspan="4" style="text-align:center;color:#94a3b8;padding:14px;">Nothing this month yet.</td></tr>`;
+      // 3. runs
+      $("#rpt-ai-runs-tbody").innerHTML = runs.length ? runs.map(r => `
+        <tr><td style="font-weight:600;color:#1e293b;">${escapeHtml(r.name)}</td>
+        <td style="color:#6b7480;">${escapeHtml(r.when)}</td>
+        <td style="text-align:right;">${usd(r.cost)}</td></tr>`).join("")
+        : `<tr><td colspan="3" style="text-align:center;color:#94a3b8;padding:14px;">No runs with AI costs yet.</td></tr>`;
+      // months table
+      $("#rpt-ai-months-tbody").innerHTML = months.length ? months.map(m => `
+        <tr><td style="font-weight:600;color:#1e293b;">${escapeHtml(m.month)}</td>
+        <td style="text-align:right;">${usd(m.anthropic)}</td>
+        <td style="text-align:right;">${usd(m.openai)}</td>
+        <td style="text-align:right;font-weight:600;">${usd(m.total)}</td></tr>`).join("")
+        : `<tr><td colspan="4" style="text-align:center;color:#94a3b8;padding:14px;">No AI calls recorded yet.</td></tr>`;
+      if (status) status.textContent = "";
+    } catch (e) {
+      if (status) status.textContent = `Could not load: ${e.message || e}`;
+    }
   }
 
   async function _loadReportsTurbaFbm() {
