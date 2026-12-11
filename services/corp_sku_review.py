@@ -355,8 +355,8 @@ def _search_asins(rows: list[dict], label: str, should_stop=None) -> dict[int, d
     from services.analytics.runner import start_analytics_run
 
     src = [SourceRow(row_idx=i, upc=str(r.get("upc") or ""), upc_original=str(r.get("upc") or ""),
-                     itemid=r["mpn"], title=r["title"] or r["mpn"], brand=r.get("brand") or "",
-                     raw={"Item ID": r["mpn"], "Vendor Title": r["title"], "CORP SKU": r["sku"]})
+                     itemid=r["mpn"], title=r.get("vendor_title") or r["mpn"], brand=r.get("brand") or "",
+                     raw={"Item ID": r["mpn"], "Vendor Title": r.get("vendor_title") or "", "CORP SKU": r["sku"]})
            for i, r in enumerate(rows)]
     run_id = start_analytics_run(
         name=label, marketplace="US", search_methods=["UPC", "ItemID", "Title"],
@@ -1004,8 +1004,11 @@ def scheduler_status() -> dict:
                       f"{s.get('items', 0)} items, {s.get('asins_found', 0)} ASINs, {s.get('to_check', 0)} to check"))
     else:
         summary = "no runs yet"
-    if lr and (lr.get("summary") or {}).get("email_error"):
-        summary += f" | email failed: {lr['summary']['email_error']}"
+    for key, label in (("error", "Amazon search failed"), ("pair_library_error", "Pair Library failed"),
+                       ("keepa_error", "Keepa failed"), ("eligibility_error", "Approved/storage failed"),
+                       ("email_error", "email failed")):
+        if lr and (lr.get("summary") or {}).get(key):
+            summary += f" | {label}: {lr['summary'][key]}"
     if not _monday_token():
         summary += " | MONDAY_API_TOKEN not set (Monday board can't be read; the Azure mirror does not sync it)"
     if not _addresses("CORP_REVIEW_EMAIL_TO"):

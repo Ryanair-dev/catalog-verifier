@@ -56,7 +56,15 @@ def _get_access_token() -> str:
             },
             timeout=20,
         )
-        resp.raise_for_status()
+        if resp.status_code != 200:
+            # Microsoft's own reason (e.g. AADSTS700082 refresh token expired) instead of a bare
+            # "400 Bad Request". The response holds no secrets.
+            try:
+                e = resp.json()
+                why = f"{e.get('error')}: {str(e.get('error_description') or '').splitlines()[0][:220]}"
+            except ValueError:
+                why = resp.text[:220]
+            raise RuntimeError(f"Outlook sign-in failed ({resp.status_code}) - {why}")
         j = resp.json()
         _token_cache["access_token"] = j["access_token"]
         _token_cache["expires_at"] = now + int(j.get("expires_in", 3600))
