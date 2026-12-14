@@ -1785,14 +1785,6 @@ def start_analytics_run(
         use_llm_verifier=use_llm_verifier,
     )
     _save_catalog_rows(run_id, source_rows)
-    # What do the vendor's barcodes name in the real world?  Warm the public-UPC-database cache in
-    # the background (one lookup per new code, throttled); the run never waits for it - the UI reads
-    # whatever is cached when a person opens a row (services/analytics/upc_lookup.py).
-    try:
-        from services.analytics.upc_lookup import warm_cache_async
-        warm_cache_async((r.upc for r in source_rows), run_id=run_id)
-    except Exception:  # noqa: BLE001 - enrichment must never stop a run
-        log.exception("UPC-database cache warming could not start")
     with database._LOCK, database._connect() as conn:                # the AI title reader is a run option
         conn.execute("UPDATE analytics_runs SET use_ai_reader=? WHERE id=?", (int(bool(use_ai_reader)), run_id))
         conn.execute(
