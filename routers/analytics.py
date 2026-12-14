@@ -1436,6 +1436,25 @@ def ai_cost_month() -> dict[str, Any]:
     return month_costs()
 
 
+@router.get("/upc_info")
+def upc_info(upc: str, fetch: int = 0, vendor_title: str = "") -> dict[str, Any]:
+    """What the public UPC database says the vendor's barcode names (cache first).
+    fetch=1: ask the database now (the row's 'Check now' button).  With vendor_title also
+    returns vendor_match: ok / conflict / unknown - a color hint for a person, decides nothing."""
+    from services.analytics.upc_lookup import lookup, titles_agree
+    info = lookup(upc, allow_network=bool(fetch))
+    if vendor_title and info.get("state") == "found":
+        info["vendor_match"] = titles_agree(info.get("title") or "", vendor_title)
+    return info
+
+
+@router.get("/ai_cost/report")
+def ai_cost_report() -> dict[str, Any]:
+    """The Reports tab's AI-cost dashboard: months, steps (this month), runs, days."""
+    from services.analytics.ai_cost import report
+    return report()
+
+
 @router.post("/brand_families/add")
 def add_brand_family(body: dict = Body(...)) -> dict[str, Any]:
     """Body: {"sub_brand": "JOBST", "parent_brand": "Essity"}.  A pair the person adds by hand;

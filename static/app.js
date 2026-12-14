@@ -5975,6 +5975,7 @@
           <td style="max-width:260px;min-width:180px;">
             <div class="text-sm" style="color: var(--navy-800);">${escapeHtml(src.title || "")}</div>
             <div class="text-xs" style="color:#94a3b8;">${escapeHtml(src.brand || "")}</div>
+            <div class="upc-db-slot" data-upc="${escapeHtml(src.upc || "")}" data-vtitle="${escapeHtml(src.title || "")}" style="margin-top:3px;"></div>
             ${queryAgentDetails}
           </td>
           <td class="analytics-keyword-column analytics-keyword-spec-column${showKeywordColumns ? "" : " hidden"}" style="white-space:normal;overflow-wrap:anywhere;color:#0369a1;">${escapeHtml(keywordFields.keyword_specs || "")}</td>
@@ -6015,8 +6016,68 @@
     });
  
     _renderPagination(page, totalPages, totalRows);
+    _fillUpcDbSlots(body);
   }
- 
+
+  // ---- UPC database card (2026-12-14): what the vendor's barcode names in the real world ----
+  // The run warms the cache in the background; this reads the CACHE only, so rendering is free.
+  // "Check now" on a not-yet-cached row asks the database once (fetch=1). A witness, never a judge.
+  const _upcDbSeen = {};          // upc -> info promise, so one page render asks each code once
+
+  function _upcDbCardHtml(info, upc) {
+    if (!info) return "";
+    if (info.state === "found") {
+      const imgs = info.images || [];
+      const thumb = imgs.length
+        ? `<img src="${escapeHtml(imgs[0])}" class="amz-thumb" data-imgs="${encodeURIComponent(JSON.stringify(imgs))}" loading="lazy" alt="" title="Click: photos of the vendor's product (UPC database)" referrerpolicy="no-referrer" onerror="this.remove()" style="width:30px;height:30px;object-fit:contain;border-radius:4px;background:#fff;border:1px solid #e2e8f0;cursor:zoom-in;flex:none;">`
+        : "";
+      const mark = info.vendor_match === "conflict"
+        ? `<span class="has-tooltip" data-tooltip="The UPC database says this code names a DIFFERENT product than the vendor row describes — the offer's barcode may be wrong. Check before trusting search results for this row." style="padding:0 5px;border-radius:4px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-weight:700;cursor:help;flex:none;">⚠ code?</span>`
+        : "";
+      return `<div style="display:flex;align-items:center;gap:6px;font-size:11px;color:#64748b;">${thumb}
+        <span style="white-space:normal;overflow-wrap:anywhere;"><b style="color:#0369a1;">UPC base:</b> ${escapeHtml(info.title || "")}</span>${mark}</div>`;
+    }
+    if (info.state === "unknown") {
+      return `<span class="text-xs" style="color:#cbd5e1;">UPC base: code not in the database</span>`;
+    }
+    if (info.state === "not_fetched") {
+      return `<button class="row-action-btn upc-db-check" data-upc="${escapeHtml(upc)}" title="${escapeHtml(info.error || "Ask the public UPC database what this barcode names")}">UPC base: check now</button>`;
+    }
+    return `<span class="text-xs" style="color:#cbd5e1;" title="${escapeHtml(info.error || "")}">UPC base: lookup error</span>`;
+  }
+
+  function _fillUpcDbSlots(container) {
+    container.querySelectorAll(".upc-db-slot").forEach(slot => {
+      const upc = slot.dataset.upc || "";
+      if (!upc) return;
+      const vtitle = slot.dataset.vtitle || "";
+      const key = `${upc}|${vtitle}`;
+      _upcDbSeen[key] = _upcDbSeen[key]
+        || api(`/api/analytics/upc_info?upc=${encodeURIComponent(upc)}&vendor_title=${encodeURIComponent(vtitle)}`)
+             .catch(() => null);
+      _upcDbSeen[key].then(info => { slot.innerHTML = _upcDbCardHtml(info, upc); });
+    });
+    container.querySelectorAll(".upc-db-slot").forEach(slot => {
+      slot.addEventListener("click", async (e) => {
+        const btn = e.target.closest(".upc-db-check");
+        if (!btn) return;
+        btn.disabled = true;
+        btn.textContent = "asking the UPC base…";
+        const upc = btn.dataset.upc;
+        const vtitle = slot.dataset.vtitle || "";
+        try {
+          const info = await api(`/api/analytics/upc_info?upc=${encodeURIComponent(upc)}&vendor_title=${encodeURIComponent(vtitle)}&fetch=1`);
+          delete _upcDbSeen[`${upc}|${vtitle}`];
+          slot.innerHTML = _upcDbCardHtml(info, upc);
+        } catch (err) {
+          btn.disabled = false;
+          btn.textContent = "UPC base: check now";
+          showToast("UPC lookup failed: " + (err.message || err), "error");
+        }
+      });
+    });
+  }
+
   // ---- AMZ Pack cell: vendor units per Amazon sale + how sure (pack_multiplier.py, 2026-11-24) ----
   const _PACK_TAGS = {
     confirmed: { tag: "\u2713", fg: "#166534", bg: "#dcfce7", label: "Set by a person" },
@@ -8973,7 +9034,57 @@
     $$("#view-reports .lib-type-tab").forEach(t => t.classList.toggle("active", t.dataset.reportsTab === tab));
     $("#reports-tab-po-pnl")?.classList.toggle("hidden", tab !== "po-pnl");
     $("#reports-tab-turba-fbm")?.classList.toggle("hidden", tab !== "turba-fbm");
+    $("#reports-tab-ai-costs")?.classList.toggle("hidden", tab !== "ai-costs");
     if (tab === "turba-fbm") _loadReportsTurbaFbm();
+    if (tab === "ai-costs") _loadReportsAiCosts();
+  }
+
+  async function _loadReportsAiCosts() {
+    const status = $("#rpt-ai-status");
+    if (status) status.textContent = "Loading…";
+    try {
+      const j = await api("/api/analytics/ai_cost/report");
+      const months = j.months || [], steps = j.steps || [], runs = j.runs || [], days = j.days || [];
+      const usd = v => "$" + (v || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      // 1. this month + split
+      const cur = months[0] || { total: 0, openai: 0, anthropic: 0 };
+      $("#rpt-ai-month-total").textContent = usd(cur.total);
+      $("#rpt-ai-month-split").textContent = `Claude ${usd(cur.anthropic)} · OpenAI ${usd(cur.openai)}`;
+      // 3. average per run
+      const avg = runs.length ? runs.reduce((s, r) => s + (r.cost || 0), 0) / runs.length : 0;
+      $("#rpt-ai-per-run").textContent = usd(avg);
+      // 4. daily bars (plain divs, no chart lib)
+      const daysBox = $("#rpt-ai-days");
+      const maxDay = Math.max(0.0001, ...days.map(d => d.cost || 0));
+      daysBox.innerHTML = days.length ? days.map(d => {
+        const h = Math.max(3, Math.round((d.cost || 0) / maxDay * 86));
+        return `<div title="${escapeHtml(d.day)}: ${usd(d.cost)}" style="flex:1;max-width:22px;height:${h}px;` +
+               `background:#6366f1;border-radius:3px 3px 0 0;"></div>`;
+      }).join("") : `<div style="color:#94a3b8;">No AI calls in the last 30 days.</div>`;
+      // 2. steps
+      $("#rpt-ai-steps-tbody").innerHTML = steps.length ? steps.map(s => `
+        <tr><td style="font-weight:600;color:#1e293b;">${escapeHtml(s.step)}</td>
+        <td style="text-align:right;">${(s.calls || 0).toLocaleString()}</td>
+        <td style="text-align:right;">${usd(s.cost)}</td>
+        <td style="text-align:right;color:${(s.openai || 0) > 0 ? "#b45309" : "#94a3b8"};">${usd(s.openai)}</td></tr>`).join("")
+        : `<tr><td colspan="4" style="text-align:center;color:#94a3b8;padding:14px;">Nothing this month yet.</td></tr>`;
+      // 3. runs
+      $("#rpt-ai-runs-tbody").innerHTML = runs.length ? runs.map(r => `
+        <tr><td style="font-weight:600;color:#1e293b;">${escapeHtml(r.name)}</td>
+        <td style="color:#6b7480;">${escapeHtml(r.when)}</td>
+        <td style="text-align:right;">${usd(r.cost)}</td></tr>`).join("")
+        : `<tr><td colspan="3" style="text-align:center;color:#94a3b8;padding:14px;">No runs with AI costs yet.</td></tr>`;
+      // months table
+      $("#rpt-ai-months-tbody").innerHTML = months.length ? months.map(m => `
+        <tr><td style="font-weight:600;color:#1e293b;">${escapeHtml(m.month)}</td>
+        <td style="text-align:right;">${usd(m.anthropic)}</td>
+        <td style="text-align:right;">${usd(m.openai)}</td>
+        <td style="text-align:right;font-weight:600;">${usd(m.total)}</td></tr>`).join("")
+        : `<tr><td colspan="4" style="text-align:center;color:#94a3b8;padding:14px;">No AI calls recorded yet.</td></tr>`;
+      if (status) status.textContent = "";
+    } catch (e) {
+      if (status) status.textContent = `Could not load: ${e.message || e}`;
+    }
   }
 
   async function _loadReportsTurbaFbm() {

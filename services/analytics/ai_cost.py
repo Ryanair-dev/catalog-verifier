@@ -67,6 +67,47 @@ def run_costs(run_id: Any) -> dict:
     return {"total": total, "openai": openai, "steps": steps}
 
 
+def report() -> dict:
+    """The Reports tab's AI-cost dashboard, all four pieces in one call:
+    months (last 6, split by provider), steps (this month: who eats), runs (last 15 with
+    a cost: what one offer costs), days (last 30: the trend).  Never raises."""
+    out = {"months": [], "steps": [], "runs": [], "days": []}
+    try:
+        with database._connect() as conn:
+            out["months"] = [
+                {"month": r[0], "total": round(float(r[1] or 0), 2),
+                 "openai": round(float(r[2] or 0), 2),
+                 "anthropic": round(float(r[1] or 0) - float(r[2] or 0), 2)}
+                for r in conn.execute(
+                    "SELECT strftime('%Y-%m', created_at) m, SUM(cost_usd), "
+                    "SUM(CASE WHEN provider='openai' THEN cost_usd ELSE 0 END) "
+                    "FROM ai_cost GROUP BY m ORDER BY m DESC LIMIT 6").fetchall()]
+            out["steps"] = [
+                {"step": r[0], "calls": int(r[1] or 0), "cost": round(float(r[2] or 0), 3),
+                 "openai": round(float(r[3] or 0), 3)}
+                for r in conn.execute(
+                    "SELECT step, COUNT(*), SUM(cost_usd), "
+                    "SUM(CASE WHEN provider='openai' THEN cost_usd ELSE 0 END) "
+                    "FROM ai_cost WHERE created_at >= date('now','start of month') "
+                    "GROUP BY step ORDER BY SUM(cost_usd) DESC").fetchall()]
+            out["runs"] = [
+                {"run_id": int(r[0]), "name": r[1] or f"Run {r[0]}",
+                 "cost": round(float(r[2] or 0), 3), "when": r[3] or ""}
+                for r in conn.execute(
+                    "SELECT c.run_id, (SELECT name FROM analytics_runs ar WHERE ar.id=c.run_id), "
+                    "SUM(c.cost_usd), MAX(substr(c.created_at, 1, 10)) "
+                    "FROM ai_cost c WHERE c.run_id > 0 "
+                    "GROUP BY c.run_id ORDER BY MAX(c.created_at) DESC LIMIT 15").fetchall()]
+            out["days"] = [
+                {"day": r[0], "cost": round(float(r[1] or 0), 3)}
+                for r in conn.execute(
+                    "SELECT substr(created_at, 1, 10) d, SUM(cost_usd) FROM ai_cost "
+                    "WHERE created_at >= date('now','-30 days') GROUP BY d ORDER BY d").fetchall()]
+    except Exception as exc:  # noqa: BLE001
+        log.debug("[ai_cost] report failed: %s", exc)
+    return out
+
+
 def month_costs() -> dict:
     """This calendar month, all runs: {"total": $, "openai": $}."""
     try:
