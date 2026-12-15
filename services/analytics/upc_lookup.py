@@ -193,12 +193,45 @@ def _tokens(text: str) -> set[str]:
             if len(t) >= 2 and t not in _STOP_WORDS}
 
 
+# What the product IS - its form.  Two titles that name DIFFERENT forms are different products,
+# however many other words they share ("Serial Blonde Restoring Shampoo" vs "... Conditioner").
+# A duo/bundle naming BOTH forms still intersects a single form, so bundles are not vetoed.
+_FORM_WORDS = {
+    "shampoo", "conditioner", "lotion", "cream", "gel", "serum", "spray", "ointment", "balm",
+    "wax", "paste", "oil", "soap", "wash", "scrub", "mask", "powder", "mousse", "foam",
+    "drop", "lozenge", "patch", "wipe", "chew", "gummy", "gummie", "capsule", "tablet", "softgel",
+    "toothpaste", "mouthwash", "floss", "deodorant", "antiperspirant", "cologne", "perfume",
+    "razor", "blade", "brush", "strip",
+}
+
+
+def _forms(tokens: set[str]) -> set[str]:
+    return {t[:-2] if t.endswith("es") else t[:-1] if t.endswith("s") else t
+            for t in tokens} & _FORM_WORDS
+
+
 def titles_agree(db_title: str, other: str) -> str:
     """'ok' / 'conflict' / 'unknown' - a HINT for a person, decides nothing.
-    Share of the database title's words found in the other text."""
+
+    Two layers: the scorer's own attribute boxes as a VETO first (a shampoo and a conditioner
+    share most words, but their TYPE differs - that is a conflict however similar the rest is),
+    then word overlap for plain sameness."""
     a, b = _tokens(db_title), _tokens(other)
     if not a or not b:
         return "unknown"
+    fa, fb = _forms(a), _forms(b)
+    if fa and fb and not (fa & fb):
+        return "conflict"
+    try:        # the matcher's attribute extraction: type / flavor / scent / size read from titles
+        from services.analytics.matching_core.matching.attr_extract import extract_amazon
+        from services.analytics.matching_core.matching.variation import compare_boxes
+        boxes = compare_boxes(extract_amazon({"title": db_title})["fields"],
+                              extract_amazon({"title": other})["fields"])
+        if any(boxes.get(k) == "mismatch" for k in
+               ("type", "flavor", "scent", "color", "gender", "size", "volume_ml", "weight_g")):
+            return "conflict"
+    except Exception:  # noqa: BLE001 - the veto is best-effort; overlap still answers
+        pass
     overlap = len(a & b) / len(a)
     if overlap >= 0.45:
         return "ok"

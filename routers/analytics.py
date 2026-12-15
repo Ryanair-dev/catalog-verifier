@@ -263,6 +263,7 @@ def get_run_detail(
     ai_verdict: str = "",
     image_verdict: str = "",
     search: str = "",
+    base_suspects: int = 0,
 ) -> dict[str, Any]:
     """
     Return a single run row + up to `limit` candidates.
@@ -424,11 +425,74 @@ def get_run_detail(
         ).fetchall()
         ai_verdict_counts = {r["ai_verdict"]: r["cnt"] for r in ai_count_rows}
 
+        # "Barcode DB suspects" filter: candidates where the public barcode database DISAGREES
+        # with the verdict - rejected but the DB says same product (a false-negative suspect), or
+        # approved/review but the DB says a different product.  The name comparison cannot run in
+        # SQL, so the tab's keys are walked once in Python and the page is picked from the result.
+        base_suspects_count: int | None = None
+        pair_params: list = []
+        if base_suspects:
+            from services.analytics.upc_lookup import get_cached, titles_agree
+            src_upc = {
+                r["row_idx"]: (json.loads(r["data_json"] or "{}").get("upc") or "")
+                for r in conn.execute(
+                    "SELECT row_idx, data_json FROM analytics_catalog_rows WHERE run_id=?",
+                    (run_id,),
+                ).fetchall()
+            }
+            db_titles: dict[str, str | None] = {}
+            keys = conn.execute(
+                f"SELECT row_idx, asin, verdict, "
+                f"COALESCE(json_extract(data_json,'$.amazon.matching_title'), "
+                f"json_extract(data_json,'$.amazon.title'), '') AS amz_title "
+                f"FROM analytics_candidates {where} "
+                f"ORDER BY confidence DESC, row_idx, asin",
+                _base([]),
+            ).fetchall()
+            suspects: list[tuple[int, str]] = []
+            for k in keys:
+                upc = src_upc.get(k["row_idx"]) or ""
+                if upc not in db_titles:
+                    info = get_cached(upc) or {}
+                    db_titles[upc] = info.get("title") if info.get("state") == "found" else None
+                title = db_titles[upc]
+                if not title:
+                    continue
+                agree = titles_agree(title, k["amz_title"] or "")
+                rejected = (k["verdict"] or "") == "not_approved"
+                if (agree == "ok" and rejected) or (agree == "conflict" and not rejected):
+                    suspects.append((k["row_idx"], k["asin"]))
+            base_suspects_count = len(suspects)
+            page_pairs = suspects[offset:offset + limit]
+            if page_pairs:
+                where += " AND (" + " OR ".join("(row_idx=? AND asin=?)" for _ in page_pairs) + ")"
+                pair_params = [x for pair in page_pairs for x in pair]
+            else:
+                where += " AND 1=0"
         cand_rows = conn.execute(
             f"SELECT {select_cols} FROM analytics_candidates {where} "
             f"ORDER BY confidence DESC, row_idx, asin LIMIT ? OFFSET ?",
-            _base([limit, offset]),
+            _base(pair_params + [limit, 0 if base_suspects else offset]),
         ).fetchall()
+
+    # Barcode-DB hint per returned candidate (cache-only, page rows only): the single source of
+    # truth for the UI's marks AND the suspects filter, so they can never disagree.
+    _src_upc: dict[int, str] = {}
+    _db_titles: dict[str, str] = {}
+    _agree = None
+    if cand_rows:
+        try:
+            from services.analytics.upc_lookup import get_cached, titles_agree as _agree
+            with database._connect() as conn2:
+                _src_upc = {
+                    r[0]: (json.loads(r[1] or "{}").get("upc") or "")
+                    for r in conn2.execute(
+                        "SELECT row_idx, data_json FROM analytics_catalog_rows WHERE run_id=?",
+                        (run_id,),
+                    ).fetchall()
+                }
+        except Exception:  # noqa: BLE001 - hints only, never break the page
+            _agree = None
 
     candidates: list[dict] = []
     for c in cand_rows:
@@ -441,6 +505,16 @@ def get_run_detail(
             d["data"] = json.loads(d.pop("data_json") or "{}")
         except (ValueError, TypeError):
             d["data"] = {}
+        if _agree is not None:
+            upc_key = _src_upc.get(d.get("row_idx")) or ""
+            if upc_key not in _db_titles:
+                cached = get_cached(upc_key) or {}
+                _db_titles[upc_key] = (cached.get("title") or "") if cached.get("state") == "found" else ""
+            if _db_titles[upc_key]:
+                amz = (d.get("data") or {}).get("amazon") or {}
+                d["base_db_title"] = _db_titles[upc_key]
+                d["base_agree"] = _agree(_db_titles[upc_key],
+                                         amz.get("matching_title") or amz.get("title") or "")
         # Expose sales_rank at the top level for the UI; also pull from
         # data.amazon.sales_rank for rows that predate the column migration.
         if d.get("sales_rank") is None:
@@ -757,6 +831,8 @@ def get_run_detail(
             resp["learned_brands"] = []
     if ai_filtered_count is not None:
         resp["ai_filtered_count"] = ai_filtered_count
+    if base_suspects_count is not None:
+        resp["base_suspects_count"] = base_suspects_count
     return resp
 
 

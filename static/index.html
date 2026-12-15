@@ -1048,6 +1048,7 @@
                     <input id="analytics-run-search" type="text" class="input text-sm w-full" placeholder="Search title, keyword, brand, ASIN, UPC…" />
                   </div>
                   <button id="analytics-run-image-filter" class="btn btn-secondary text-xs" style="white-space:nowrap; flex-shrink:0;" title="Click to cycle: everything → only pairs the image check answered → only problem rows (⚑ Images differ / image?).">Img filter</button>
+                  <button id="analytics-run-base-filter" class="btn btn-secondary text-xs" style="white-space:nowrap; flex-shrink:0;" title="Only candidates where the public barcode database disagrees with the verdict: rejected rows the DB calls the same product (possible missed matches), and approved rows the DB doubts.">Barcode DB filter</button>
                   <div class="flex items-center gap-2" style="flex-shrink:0; border-left:1px solid #e2e8f0; padding-left:10px;">
                     <span class="text-xs" style="color:#64748b; white-space:nowrap;">BSR</span>
                     <input id="analytics-run-rank-min" type="number" min="0" step="10000" class="input text-xs" style="width:80px;" placeholder="Min" />
@@ -3391,7 +3392,7 @@
   <!-- Each script exactly once: a second app.js / create_po.js tag runs the whole app twice
        (two click handlers per button, e.g. two runs created per "Start run"). -->
   <script src="https://unpkg.com/@lottiefiles/lottie-player@2.0.8/dist/lottie-player.js"></script>
-  <script src="/static/app.js?v=99"></script>
+  <script src="/static/app.js?v=104"></script>
   <script src="/static/families.js?v=10"></script>
   <script src="/static/create_po.js?v=28"></script>
 </body>
