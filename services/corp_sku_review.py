@@ -43,6 +43,7 @@ import os
 import re
 import threading
 import time
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import requests
@@ -421,7 +422,8 @@ KEEPA_COLS = [
     "Sales Rank: 30 days avg.", "Buy Box: Buy Box Seller", "Buy Box: % Top Seller 30 days",
     "Buy Box: % Top Seller 90 days", "Buy Box: % Amazon 30 days", "Buy Box: % Amazon 90 days",
     "Buy Box Eligible Offer Counts: New FBM", "Buy Box Eligible Offer Counts: New FBA", "Brand",
-    "Categories: Root", "Reviews: Rating Count", "Parent ASIN", "Package: Quantity",
+    "Categories: Root", "Reviews: Rating Count", "Parent ASIN", "Package: Quantity", "Size",
+    "Product Codes: PartNumber", "Model", "Product Codes: UPC", "Unit Details: Unit Value",
 ]
 ORDER_COLS = ["UPC", "MPN", "Description", "qty/case", "Total Units", "Unit price", "Case qty",
               "Case price", "EXT", "Total"]
@@ -466,128 +468,226 @@ def _seller_label(k: dict) -> str:
     return name or sid or ""
 
 
-def build_workbook(items: list[dict], rows: list[dict], keepa: dict, review: list[dict]) -> bytes:
-    """items = the Monday list (offer sheet); rows = one dict per Analytics row (built by run_review)."""
-    wb = Workbook()
-    ws = wb.active
+TEMPLATE_PATH = Path(__file__).resolve().parent.parent / "templates" / "offer_analytics_template.xlsx"
+# Template header -> our header (the manual CORP steps: UPC/EAN column renamed CORP SKU, Item ID -> MPN).
+_TEMPLATE_NAME = {"UPC/EAN": "CORP SKU", "Item ID": "MPN"}
+# Columns the CORP layout adds to the template, styled like a neighbour in the template.
+_STYLE_LIKE = {"main SKU": "UPC/EAN", "FBA sku": "UPC/EAN", "qty/case": "qty", "Case cost": "Product Cost"}
+_MONEY = {"Case cost", "Product Cost", "Product cost * amz pack", "Buy Box Price current", "BB Price 30d",
+          "BB Price 90d", "FBA Fee", "Referral Fee", "Storage Fee", "Prep & Out fee"}
+_PERCENT = {"Net Margin", "ROI", "BB share 30d", "BB share 90d", "Amazon 30d %", "Amazon 90d %"}
+# Keepa-derived Analytics columns: 0 when Keepa has nothing (what the filler's XLOOKUP gives)
+_ZERO_IF_BLANK = {"Estimated Monthly Units Sold", "Rank (current)", "Rank 30d", "BB share 30d", "BB share 90d",
+                  "Amazon 30d %", "Amazon 90d %", "FBM sellers", "FBA sellers", "Total Ratings Count",
+                  "Variation Parent", "FBA Fee", "Storage Fee"}
+_LINK_FONT = Font(color="0563C1", underline="single")
+
+
+def _num_mpn(v):
+    """MPNs that are plain numbers are numbers in the hand-made files (XLOOKUPs by MPN need the same type)."""
+    s = str(v or "").strip()
+    return int(s) if s.isdigit() and not s.startswith("0") and len(s) <= 15 else (s or None)
+
+
+def _load_template():
+    """The team's '1 offer analytics template.xlsx' (a copy ships in templates/; headers, colours,
+    conditional formatting, the Order table). None when the copy is missing."""
+    from openpyxl import load_workbook
+    try:
+        return load_workbook(TEMPLATE_PATH)
+    except Exception:  # noqa: BLE001 -- fall back to a plain workbook, the file still goes out
+        log.exception("[corp_sku_review] template %s could not be opened", TEMPLATE_PATH)
+        return None
+
+
+def _analytics_sheet(wb):
+    """Rebuild the template's Analytics sheet in the CORP column order, keeping each header's own
+    style, width and conditional formatting (matched by header text, not by letter)."""
+    from copy import copy
+    tpl = wb["Analytics"]
+    styles, widths = {}, {}
+    for c in tpl[1]:
+        if c.value is None:
+            continue
+        name = _TEMPLATE_NAME.get(str(c.value).strip(), str(c.value).strip())
+        styles[name] = c
+        widths[name] = tpl.column_dimensions[c.column_letter].width
+    cf = []
+    for rng in tpl.conditional_formatting:
+        for cr in rng.cells.ranges:
+            for col in range(cr.min_col, cr.max_col + 1):
+                h = tpl.cell(row=1, column=col).value
+                if h is not None:
+                    cf.append((_TEMPLATE_NAME.get(str(h).strip(), str(h).strip()), cr.min_row, rng.rules))
+    idx = wb.sheetnames.index("Analytics")
+    ws = wb.create_sheet("Analytics_new", idx)
+    for i, h in enumerate(ANALYTICS_COLS, 1):
+        cell = ws.cell(row=1, column=i, value=h)
+        src = styles.get(h) or styles.get(_TEMPLATE_NAME.get(_STYLE_LIKE.get(h, ""), _STYLE_LIKE.get(h, "")))
+        if src is not None:
+            cell.font, cell.fill, cell.border = copy(src.font), copy(src.fill), copy(src.border)
+            cell.alignment, cell.number_format = copy(src.alignment), src.number_format
+            if h == "Case cost":
+                cell.font = Font(name=src.font.name, size=src.font.sz, bold=True, color=src.font.color)
+        else:
+            cell.font, cell.fill, cell.alignment = _HDR_FONT, _HDR_FILL, _HDR_ALIGN
+        w = widths.get(h) or widths.get(_STYLE_LIKE.get(h, ""))
+        ws.column_dimensions[get_column_letter(i)].width = w or (45 if h in ("Vendor Title", "Amazon title") else 13)
+    col = {h: i for i, h in enumerate(ANALYTICS_COLS, 1)}
+    for name, min_row, rules in cf:
+        if name in col:
+            L = get_column_letter(col[name])
+            for rule in rules:
+                ws.conditional_formatting.add(f"{L}{min_row}:{L}1048576", copy(rule))
+    ws.freeze_panes = "F2"   # CORP SKU .. ASIN .. Link stay visible, as in the hand-made files
+    del wb["Analytics"]
     ws.title = "Analytics"
-    _header(ws, ANALYTICS_COLS)
+    return ws
+
+
+def build_workbook(items: list[dict], rows: list[dict], keepa: dict, review: list[dict],
+                   with_check_sheet: bool = True) -> bytes:
+    """items = the Monday list (offer sheet); rows = one dict per Analytics row (built by run_review).
+    Starts from the team's template and fills it the way the analytics-final-filler skill does."""
+    from openpyxl.comments import Comment
+    wb = _load_template()
+    if wb is not None and "Analytics" in wb.sheetnames:
+        ws = _analytics_sheet(wb)
+    else:
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Analytics"
+        _header(ws, ANALYTICS_COLS)
+        ws.freeze_panes = "F2"
     C = {h: get_column_letter(i + 1) for i, h in enumerate(ANALYTICS_COLS)}
     col = {h: i + 1 for i, h in enumerate(ANALYTICS_COLS)}
 
     for r_i, d in enumerate(rows, start=2):
-        def put(h, v, fmt=None, fill=None):
+        def put(h, v, fmt=None, fill=None, note=None):
+            if v is None and h in _ZERO_IF_BLANK and d.get("asin"):
+                v = 0
             c = ws.cell(row=r_i, column=col[h], value=v)
-            if fmt:
-                c.number_format = fmt
+            c.number_format = fmt or (_ACCT if h in _MONEY else "0%" if h in _PERCENT else "General")
             if fill:
                 c.fill = fill
+            if note:
+                c.comment = Comment(note, "CORP SKU Review")
             return c
 
         asin = d.get("asin") or ""
         k = keepa.get(asin, {}) if asin else {}
+        r = r_i
         put("CORP SKU", d["sku"])
         put("main SKU", d.get("main_sku") or None)
         put("FBA sku", d.get("fba_sku") or None)
-        put("MPN", d["mpn"])
+        put("MPN", _num_mpn(d["mpn"]))
         put("Vendor Title", d.get("vendor_title") or None)
         put("qty", d.get("units"))
-        put("qty/case", d.get("qty_case"), fill=None if d.get("qty_case") else _CHECK)
-        put("amz pack", d.get("amz_pack") or 1, fill=_CHECK if d.get("pack_unsure") else None)
-        put("Case cost", d.get("unit_price"), _ACCT)
-        r = r_i
-        put("Product Cost", f"=IFERROR({C['Case cost']}{r}/{C['qty/case']}{r},\"\")", _ACCT)
-        put("Product cost * amz pack", f"=IFERROR({C['Product Cost']}{r}*{C['amz pack']}{r},\"\")", _ACCT)
+        put("qty/case", d.get("qty_case"), fill=_CHECK if (d.get("pack_unsure") or not d.get("qty_case")) else None,
+            note=d.get("pack_note") or None)
+        put("amz pack", d.get("amz_pack") or 1, fill=_CHECK if d.get("pack_unsure") else None,
+            note="Currently unavailable" if d.get("unavailable") else None)
+        put("Case cost", d.get("unit_price"), note=d.get("price_note") or None)
+        put("Product Cost", f"={C['Case cost']}{r}/{C['qty/case']}{r}")
+        put("Product cost * amz pack", f"={C['Product Cost']}{r}*{C['amz pack']}{r}")
         if not asin:
             continue
+        url = f"https://www.amazon.com/dp/{asin}"
         put("ASIN", asin)
-        put("Link", f'=HYPERLINK("https://www.amazon.com/dp/"&{C["ASIN"]}{r})')
+        link = put("Link", url)   # a plain link: clickable even before Excel calculates (Protected View)
+        link.hyperlink, link.font = url, _LINK_FONT
         put("Approved", d.get("approved") or None)
-        put("Amazon title", k.get("title"))
+        put("Amazon title", k.get("title") or d.get("search_title") or None)
         put("Estimated Monthly Units Sold", k.get("monthly_sold_quantity"))
-        # Buy Box current with the 30d -> 90d fallback (Ryan's filler skill, step 3)
+        # Buy Box current with the 30d -> 90d fallback (filler skill, step 3)
         bb, bb30, bb90 = _f(k.get("current_buybox_usd")), _f(k.get("buybox_30d")), _f(k.get("buybox_90d"))
         if bb:
-            put("Buy Box Price current", bb, _CUR, _GREEN)
+            bbv, fill = bb, _GREEN
         elif bb30:
-            put("Buy Box Price current", bb30, _CUR, _YELLOW)
+            bbv, fill = bb30, _YELLOW
         elif bb90:
-            put("Buy Box Price current", bb90, _CUR, _PINK)
+            bbv, fill = bb90, _PINK
         else:
-            put("Buy Box Price current", 0, _CUR, _GREEN)
-        put("BB Price 30d", bb30, _CUR)
-        put("BB Price 90d", bb90, _CUR)
-        put("FBA Fee", _f(k.get("fba_fees_usd")), _CUR)
+            bbv, fill = 0, _GREEN
+        put("Buy Box Price current", bbv, fill=fill)
+        put("BB Price 30d", bb30 or 0)
+        put("BB Price 90d", bb90 or 0)
+        put("FBA Fee", _f(k.get("fba_fees_usd")))
         bbc = f"{C['Buy Box Price current']}{r}"
-        put("Referral Fee", f"=IF({bbc}<10,{bbc}*0.08,{bbc}*0.15)", _ACCT)
-        put("Storage Fee", d.get("storage"), _ACCT)
+        put("Referral Fee", f"={bbc}*{'0.08' if bbv < 10 else '0.15'}")
+        put("Storage Fee", d.get("storage"))
         put("Prep & Out fee", 0.25)
         put("Net Profit", f"={bbc}-{C['Product cost * amz pack']}{r}-{C['FBA Fee']}{r}"
-                          f"-{C['Referral Fee']}{r}-{C['Storage Fee']}{r}-{C['Prep & Out fee']}{r}", "0.00")
-        put("Net Margin", f"=IFERROR({C['Net Profit']}{r}/{bbc},\"\")", "0%")
-        put("ROI", f"=IFERROR({C['Net Profit']}{r}/{C['Product cost * amz pack']}{r},\"\")", "0%")
+                          f"-{C['Referral Fee']}{r}-{C['Storage Fee']}{r}-{C['Prep & Out fee']}{r}", _CUR)
+        put("Net Margin", f"={C['Net Profit']}{r}/{bbc}")
+        put("ROI", f"={C['Net Profit']}{r}/{C['Product cost * amz pack']}{r}")
         put("Rank (current)", k.get("sales_rank_current"))
         put("Rank 30d", k.get("sales_rank_30d"))
-        put("BB seller", _seller_label(k) or None)
-        put("BB share 30d", _pct(k.get("top_seller_30d_percentage")), "0%")
-        put("BB share 90d", _pct(k.get("top_seller_90d_percentage")), "0%")
-        put("Amazon 30d %", _pct(k.get("amazon_bb_30d_percentage")), "0%")
-        put("Amazon 90d %", _pct(k.get("amazon_bb_90d_percentage")), "0%")
+        put("BB seller", _seller_label(k) or "-")
+        put("BB share 30d", _pct(k.get("top_seller_30d_percentage")))
+        put("BB share 90d", _pct(k.get("top_seller_90d_percentage")))
+        put("Amazon 30d %", _pct(k.get("amazon_bb_30d_percentage")))
+        put("Amazon 90d %", _pct(k.get("amazon_bb_90d_percentage")))
         put("FBM sellers", k.get("offer_count_fbm"))
         put("FBA sellers", k.get("offer_count_fba"))
         put("Brand", k.get("brand"))
         put("Category", k.get("category"))
         put("Total Ratings Count", k.get("reviews_rating_count"))
-        put("Variation Parent", k.get("parent_asin") or 0)
-    for i, h in enumerate(ANALYTICS_COLS, 1):
-        ws.column_dimensions[get_column_letter(i)].width = 45 if h in ("Vendor Title", "Amazon title") else 15
+        put("Variation Parent", k.get("parent_asin"))
 
-    # Order: empty, template layout (filled by whoever needs it)
-    wo = wb.create_sheet("Order")
-    _header(wo, ORDER_COLS)
-    wo["I2"] = "=H2*G2"
-    wo["J2"] = "=SUM(I2:I1048576)"
+    # Order: the template's own sheet (Table1 + EXT/Total formulas) left as it is
+    if "Order" not in wb.sheetnames:
+        wo = wb.create_sheet("Order")
+        _header(wo, ORDER_COLS)
+        wo["I2"] = "=H2*G2"
+        wo["J2"] = "=SUM(I2:I1048576)"
 
-    # Keepa: same headers as a Keepa export, only the ASINs in this review
-    wk = wb.create_sheet("Keepa")
-    _header(wk, KEEPA_COLS)
+    # Keepa: a Keepa export's headers (incl. Size / PartNumber / Model / UPC / Unit Value)
+    wk = wb["Keepa"] if "Keepa" in wb.sheetnames else wb.create_sheet("Keepa")
+    for c_i, h in enumerate(KEEPA_COLS, 1):
+        wk.cell(row=1, column=c_i, value=h)
     for r_i, (asin, k) in enumerate(sorted(keepa.items()), start=2):
         vals = [asin, k.get("title"), k.get("monthly_sold_quantity"), _f(k.get("current_buybox_usd")),
                 _f(k.get("buybox_30d")), _f(k.get("buybox_90d")), _f(k.get("fba_fees_usd")),
-                k.get("sales_rank_current"), k.get("sales_rank_30d"), _seller_label(k) or None,
+                k.get("sales_rank_current"), k.get("sales_rank_30d"), _seller_label(k) or "-",
                 _pct(k.get("top_seller_30d_percentage")), _pct(k.get("top_seller_90d_percentage")),
                 _pct(k.get("amazon_bb_30d_percentage")), _pct(k.get("amazon_bb_90d_percentage")),
                 k.get("offer_count_fbm"), k.get("offer_count_fba"), k.get("brand"), k.get("category"),
-                k.get("reviews_rating_count"), k.get("parent_asin"), k.get("package_qty")]
+                k.get("reviews_rating_count"), k.get("parent_asin"), k.get("package_qty"),
+                k.get("size"), k.get("part_number"), k.get("model"), k.get("upc"), k.get("unit_value")]
         for c_i, v in enumerate(vals, 1):
             wk.cell(row=r_i, column=c_i, value=v)
 
-    # offer: the Monday list as it arrived
-    wf = wb.create_sheet("offer")
-    _header(wf, ["Item", "Our sku", "Unit price", "Units", "Debit Memo Reason"])
+    # offer: the Monday list as it arrived (every board line, also repeated SKUs)
+    wf = wb["offer"] if "offer" in wb.sheetnames else wb.create_sheet("offer")
+    for c_i, h in enumerate(["Item", "Our sku", "Unit price", "Units"], 1):
+        wf.cell(row=1, column=c_i, value=h)
     for r_i, it in enumerate(items, start=2):
-        wf.cell(row=r_i, column=1, value=it["item"])
+        wf.cell(row=r_i, column=1, value=_num_mpn(it["item"]))
         wf.cell(row=r_i, column=2, value=it["sku"])
-        wf.cell(row=r_i, column=3, value=it["unit_price"]).number_format = _CUR
+        wf.cell(row=r_i, column=3, value=it["unit_price"])
         wf.cell(row=r_i, column=4, value=it["units"])
-        wf.cell(row=r_i, column=5, value=it.get("reason") or None)
 
-    if review:
+    # Check ASINs: for whoever checks the file before it goes to Lalita (not in her copy)
+    if review and with_check_sheet:
         wr = wb.create_sheet("Check ASINs")
         _header(wr, ["CORP SKU", "MPN", "Vendor Title", "Candidate ASIN", "Link", "Amazon title",
                      "Confidence", "Why it is here"])
         for r_i, c in enumerate(review, start=2):
+            url = f"https://www.amazon.com/dp/{c['asin']}"
             wr.cell(row=r_i, column=1, value=c["sku"])
             wr.cell(row=r_i, column=2, value=c["mpn"])
             wr.cell(row=r_i, column=3, value=c["vendor_title"])
             wr.cell(row=r_i, column=4, value=c["asin"])
-            wr.cell(row=r_i, column=5, value=f'=HYPERLINK("https://www.amazon.com/dp/{c["asin"]}")')
+            lc = wr.cell(row=r_i, column=5, value=url)
+            lc.hyperlink, lc.font = url, _LINK_FONT
             wr.cell(row=r_i, column=6, value=c.get("title"))
             wr.cell(row=r_i, column=7, value=c.get("confidence"))
             wr.cell(row=r_i, column=8, value=c["why"])
         wr.column_dimensions["C"].width = 45
         wr.column_dimensions["F"].width = 45
 
+    wb.active = wb.sheetnames.index("Analytics")
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -597,18 +697,99 @@ def build_workbook(items: list[dict], rows: list[dict], keepa: dict, review: lis
 # The whole review
 # --------------------------------------------------------------------------- #
 
-def _amz_pack(amazon_title: str, qty_case: int | None, sku_qy: int | None, keepa_pack) -> tuple[int, bool]:
-    """amz pack in the same unit as qty/case. Returns (pack, unsure)."""
+_PEAK_FACTOR = 2.40 / 0.78   # Amazon standard-size storage $/cu ft: Oct-Dec vs Jan-Sep
+
+def _unavailable(k: dict) -> bool:
+    """Keepa shows no Buy Box at all and no offers: the listing is currently unavailable."""
+    if not k:
+        return False
+    no_bb = not any(_f(k.get(x)) for x in ("current_buybox_usd", "buybox_30d", "buybox_90d"))
+    no_offers = not (_f(k.get("offer_count_fba")) or _f(k.get("offer_count_fbm")))
+    return no_bb and no_offers
+
+
+def brand_mismatch(r: dict, k: dict) -> str | None:
+    """Why an Amazon-search pick looks like another brand's product, or None. Vendor side: the
+    SellerCloud brand/manufacturer + the vendor title's first word; Amazon side: Keepa brand + the
+    Amazon title's first two words. No data on either side -> None (can't tell)."""
+    vt = str(r.get("vendor_title") or "").split()
+    want = _brand_words(r.get("brand"), r.get("manufacturer"), vt[0] if vt else "")
+    at = str(k.get("title") or "").split()
+    have = _brand_words(k.get("brand"), " ".join(at[:2]))
+    if not want or not have or want & have:
+        return None
+    vendor = r.get("brand") or r.get("manufacturer") or (vt[0] if vt else "")
+    return f"brand differs: Amazon '{k.get('brand') or ' '.join(at[:2])}', vendor '{vendor}' - check it"
+
+
+# "100/pk", "50/bx", "144/bx", "200/bg", "1 pair/pk", "12/cs": pieces in ONE inner pack of the case
+_INNER_RE = re.compile(
+    r"(?<![\d.])(\d[\d,]*)\s*(?:[a-z]+\s*)?/\s*(pk|pack|bx|box|bg|bag|ct|ctn|bt|btl|bottle|rl|roll|tube|tb|kit|"
+    r"tray|pkg|dz|sl|sleeve)\b", re.I)
+
+
+def inner_qty(title: str) -> int | None:
+    """Pieces per inner pack from the vendor title ("100/pk (Case of 10)" -> 100), else None."""
+    m = None
+    for m in _INNER_RE.finditer(str(title or "")):
+        pass
+    if not m:
+        return None
+    try:
+        n = int(m.group(1).replace(",", ""))
+    except ValueError:
+        return None
+    return n if n > 0 else None
+
+
+def case_and_pack(case_of: int | None, inner: int | None, case_cost, amazon_title: str, keepa: dict,
+                  sku_qy: int | None = None) -> dict:
+    """qty/case and amz pack in the SAME unit, the way a person sets them (Dina, 2026-12-14):
+    the vendor title gives "inner pack x case" ("100/pk (Case of 10)"), the Amazon listing gives
+    how many pieces one listing sells. Counting the case in pieces (100 x 10 = 1000) when the
+    listing is counted in pieces; in inner packs (10) only when that is the only sensible price.
+    Returns {qty_case, amz_pack, unsure, note}."""
     from services.analytics.pack_multiplier import listing_units
-    units = listing_units({"title": amazon_title or ""}) if amazon_title else None
-    if qty_case and qty_case > 1 and units:          # qty/case counts pieces -> pack = pieces per listing
-        return int(units), False
-    if sku_qy:
-        return int(sku_qy), qty_case not in (None, 1)
-    kp = _f(keepa_pack)
-    if kp and kp >= 1:
-        return int(kp), True
-    return 1, True
+    listing = listing_units({"title": amazon_title or ""}) if amazon_title else None
+    if not listing:
+        uv = _f(keepa.get("unit_value"))
+        ut = str(keepa.get("unit_type") or "").lower()
+        if uv and uv > 1 and (not ut or any(w in ut for w in ("count", "each", "piece"))):
+            listing = int(uv)
+    bb = _f(keepa.get("current_buybox_usd")) or _f(keepa.get("buybox_30d")) or _f(keepa.get("buybox_90d"))
+    cost = _f(case_cost)
+
+    if not case_of:
+        pack = listing or sku_qy or 1
+        return {"qty_case": None, "amz_pack": pack, "unsure": True,
+                "note": "No case size in the vendor title: set qty/case by hand."}
+    if not inner or inner == 1:
+        if listing:
+            return {"qty_case": case_of, "amz_pack": listing, "unsure": False, "note": ""}
+        if sku_qy:
+            return {"qty_case": case_of, "amz_pack": sku_qy, "unsure": case_of != 1,
+                    "note": "amz pack from the FBA sku (_QY): check it against the listing."}
+        return {"qty_case": case_of, "amz_pack": 1, "unsure": case_of > 1 and not amazon_title,
+                "note": "" if amazon_title else "No Amazon title to check the pack against."}
+
+    eaches = case_of * inner
+    if listing:   # the listing says how many pieces it sells -> count the case in pieces too
+        return {"qty_case": eaches, "amz_pack": listing, "unsure": False, "note": ""}
+
+    # Nothing on the listing says how many: 1 piece, or 1 inner pack? Decide by price like a person.
+    def ratio(k):
+        return (cost / k) / bb if cost and bb else None
+    r_each, r_pack = ratio(eaches), ratio(case_of)
+    ok = lambda r: r is not None and 0.05 <= r <= 1.0  # noqa: E731
+    if ok(r_pack) and not ok(r_each):
+        return {"qty_case": case_of, "amz_pack": 1, "unsure": True,
+                "note": f"Listing = 1 pack of {inner}? Chosen by price (per piece would be far below the Buy Box)."}
+    if ok(r_each) and not ok(r_pack):
+        return {"qty_case": eaches, "amz_pack": 1, "unsure": True,
+                "note": f"Listing = 1 piece? Chosen by price (1 pack of {inner} would cost more than the Buy Box)."}
+    return {"qty_case": eaches, "amz_pack": 1, "unsure": True,
+            "note": f"Is the listing 1 piece (qty/case {eaches}) or 1 pack of {inner} (qty/case {case_of})? "
+                    "Check the listing."}
 
 
 def filename_for(day: dt.date) -> str:
@@ -635,22 +816,36 @@ def run_review(day: dt.date | None = None, should_stop=None, progress=None) -> d
     step("SellerCloud lookup")
     sc = sellercloud_lookup(sorted({it["sku"] for it in items if it["sku"]}))
 
+    # One Analytics row per CORP SKU: several lots of the same SKU on the board are added up
+    # (Dina merges them by hand; the offer sheet still lists every board line).
     rows: list[dict] = []
+    by_sku: dict[str, dict] = {}
     for it in items:
+        prev = by_sku.get(it["sku"]) if it["sku"] else None
+        if prev is not None:
+            prev["units"] = (prev["units"] or 0) + (it["units"] or 0)
+            if it["unit_price"] is not None and prev["unit_price"] is not None and it["unit_price"] != prev["unit_price"]:
+                prev["price_note"] = (f"Lots of this SKU have different unit prices ({prev['unit_price']} and "
+                                      f"{it['unit_price']}); the first one is used.")
+            continue
         s = sc.get(it["sku"], {})
-        qty_case, uom = title_qty(s.get("vendor_title", ""))
-        if qty_case is None:
-            qty_case = int(_f(s.get("qty_per_case")) or 0) or None
+        case_of, uom = title_qty(s.get("vendor_title", ""))
+        if case_of is None:
+            case_of = int(_f(s.get("qty_per_case")) or 0) or None
         fba = next((f for f in s.get("fba", []) if f["asin"]), None)
-        rows.append({
+        row = {
             "sku": it["sku"], "mpn": it["item"], "units": it["units"], "unit_price": it["unit_price"],
             "vendor_title": s.get("vendor_title", ""), "brand": s.get("brand") or s.get("manufacturer"),
             "upc": s.get("upc", ""), "sc_mpn": s.get("sc_mpn", ""),
-            "manufacturer": s.get("manufacturer", ""), "qty_case": qty_case, "uom": uom,
+            "manufacturer": s.get("manufacturer", ""), "case_of": case_of, "qty_case": case_of, "uom": uom,
+            "inner": inner_qty(s.get("vendor_title", "")),
             "main_sku": s.get("main_sku", ""), "fba_sku": fba["sku"] if fba else "",
             "asin": fba["asin"] if fba else "", "sku_qy": fba["qy"] if fba else None,
             "asin_source": "FBA sku" if fba else "",
-        })
+        }
+        rows.append(row)
+        if it["sku"]:
+            by_sku[it["sku"]] = row
 
     # Pair Library (confirmed pairs in the app) before any Amazon search.
     review: list[dict] = []
@@ -677,7 +872,6 @@ def run_review(day: dt.date | None = None, should_stop=None, progress=None) -> d
                                "asin": h["asin"], "title": "", "confidence": None,
                                "why": f"also in Pair Library ({h['by']}); used {first['asin']}"})
 
-    # Same CORP SKU twice on the board (two lots) -> search once.
     need = {}
     for r in rows:
         if not r["asin"] and r["sku"] not in need:
@@ -716,14 +910,35 @@ def run_review(day: dt.date | None = None, should_stop=None, progress=None) -> d
         except Exception as exc:  # noqa: BLE001
             log.exception("[corp_sku_review] Keepa failed")
             summary["keepa_error"] = str(exc)[:200]
+
+        # An Amazon-search pick of ANOTHER brand is not our product (CT0302-1: vendor title says
+        # Cardinal, the pick was a Covidien listing; Dina, 2026-12-14) -> person checks it instead.
+        demoted = 0
+        for r in rows:
+            if not r["asin"].strip() or not r["asin_source"].startswith("Amazon search"):
+                continue
+            k = keepa.get(r["asin"], {})
+            why = brand_mismatch(r, k)
+            if why:
+                review.append({"sku": r["sku"], "mpn": r["mpn"], "vendor_title": r["vendor_title"],
+                               "asin": r["asin"], "title": k.get("title") or r.get("search_title"),
+                               "confidence": None, "why": why})
+                r["asin"], r["asin_source"] = "", ""
+                demoted += 1
+        if demoted:
+            summary["brand_demoted"] = demoted
+            asins = sorted({r["asin"] for r in rows if r["asin"]})
+
         step("Approved + storage fee")
+        peak = day.month in (10, 11, 12)   # Amazon's Q4 storage rate (Oct-Dec), ~3x off-peak
         try:
             from services.vendor_offers_template_export import enrich_asins, _storage_est
-            elig, storage, _g, _peak = enrich_asins(asins)
+            elig, storage_off, _g, storage_peak = enrich_asins(asins)
         except Exception as exc:  # noqa: BLE001
             log.exception("[corp_sku_review] eligibility/storage failed")
             summary["eligibility_error"] = str(exc)[:200]
-            elig, storage, _storage_est = {}, {}, None
+            elig, storage_off, storage_peak, _storage_est = {}, {}, {}, None
+        storage = storage_peak if peak else storage_off
         for r in rows:
             if not r["asin"]:
                 continue
@@ -732,19 +947,25 @@ def run_review(day: dt.date | None = None, should_stop=None, progress=None) -> d
             st = storage.get(r["asin"])
             if st is None and _storage_est:
                 st = _storage_est(k.get("height"), k.get("length"), k.get("width"))
+                if st is not None and peak:
+                    st = round(st * _PEAK_FACTOR, 4)
             r["storage"] = st
+            r["unavailable"] = _unavailable(k)
             lib_pack = int(_f(r.get("lib_pack")) or 0)
-            if lib_pack > 0:
-                r["amz_pack"], r["pack_unsure"] = lib_pack, False
-            else:
-                r["amz_pack"], r["pack_unsure"] = _amz_pack(
-                    k.get("title") or r.get("search_title") or "", r["qty_case"], r.get("sku_qy"),
-                    k.get("package_qty"))
+            cp = case_and_pack(r["case_of"], r["inner"], r["unit_price"],
+                               k.get("title") or r.get("search_title") or "", k, r.get("sku_qy"))
+            r["qty_case"], r["amz_pack"], r["pack_unsure"], r["pack_note"] = (
+                cp["qty_case"], cp["amz_pack"], cp["unsure"], cp["note"])
+            if lib_pack > 0:   # a person confirmed this pair's pack in the Pair Library
+                r["amz_pack"], r["pack_unsure"], r["pack_note"] = lib_pack, False, ""
+    for r in rows:   # rows without an ASIN: no listing to compare with -> the vendor's case as written
+        if not r["asin"]:
+            r["qty_case"], r["amz_pack"] = r["case_of"], 1
 
     # ASIN rows on top (A-Z), the rest after in board order, as done by hand (sort is stable).
     rows.sort(key=lambda r: (not r["asin"], r["asin"] or ""))
     step("building the workbook")
-    blob = build_workbook(items, rows, keepa, review)
+    blob = build_workbook(items, rows, keepa, review, with_check_sheet=_email_details())
     summary.update({
         "asins_found": len(asins), "from_fba": sum(1 for r in rows if r["asin_source"] == "FBA sku"),
         "from_pair_library": sum(1 for r in rows if r["asin_source"].startswith("Pair Library")),
