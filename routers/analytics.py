@@ -1376,16 +1376,19 @@ def ai_check_estimate(run_id: int, verdict: str = "review") -> dict[str, Any]:
     with database._connect() as conn:
         conn.row_factory = sqlite3.Row
         verdicts = [v.strip() for v in verdict.split(",") if v.strip() and v.strip() != "all"]
+        # count only what a run would actually ASK: already-answered candidates are skipped by
+        # the check itself (resume, 2026-12-15), so they must not be priced either
+        unanswered = " AND (ai_verdict IS NULL OR ai_verdict='')"
         if verdicts:
             placeholders = ",".join("?" * len(verdicts))
             row = conn.execute(
                 f"SELECT COUNT(*) AS cnt FROM analytics_candidates "
-                f"WHERE run_id=? AND verdict IN ({placeholders})",
+                f"WHERE run_id=? AND verdict IN ({placeholders}){unanswered}",
                 [run_id] + verdicts,
             ).fetchone()
         else:
             row = conn.execute(
-                "SELECT COUNT(*) AS cnt FROM analytics_candidates WHERE run_id=?",
+                f"SELECT COUNT(*) AS cnt FROM analytics_candidates WHERE run_id=?{unanswered}",
                 (run_id,),
             ).fetchone()
     count = row["cnt"] if row else 0
@@ -1942,6 +1945,8 @@ def export_analytics_run(
     min_rank: int = 0,
     max_rank: int = 0,
     skip_null_rank: bool = False,
+    skip_rejected: bool = False,
+    sheets: str = "",
 ):
     """
     Return a four-sheet Excel workbook filtered by the caller's rank window:
@@ -1950,6 +1955,16 @@ def export_analytics_run(
       Sheet 3 "Not Approved" — not_approved candidates
       Sheet 4 "Not Found"    — catalog rows with no Amazon match
     """
+    # sheets: the caller picks the piles ("approved,review,not_found"); empty = everything.
+    # skip_rejected stays as the old spelling of "everything but Not Approved".
+    _sheet_map = {"approved": "verified", "verified": "verified", "review": "review",
+                  "not_approved": "not_approved", "rejected": "not_approved", "not_found": "not_found"}
+    wanted = ({_sheet_map[s.strip().lower()] for s in sheets.split(",") if s.strip().lower() in _sheet_map}
+              if sheets.strip() else {"verified", "review", "not_approved", "not_found"})
+    if skip_rejected:
+        wanted.discard("not_approved")
+    if not wanted:
+        raise HTTPException(status_code=400, detail="sheets selected nothing to export")
     with database._connect() as conn:
         conn.row_factory = sqlite3.Row
         run = conn.execute(
@@ -1988,6 +2003,9 @@ def export_analytics_run(
         if _exp_run_min > 0:
             _exp_rank_clause += f" AND sales_rank IS NOT NULL AND sales_rank >= {_exp_run_min}"
  
+        _cand_wanted = sorted(wanted & {"verified", "review", "not_approved"})
+        _wanted_clause = ("AND verdict IN (" + ",".join(f"'{v}'" for v in _cand_wanted) + ")"
+                          if len(_cand_wanted) < 3 else "")
         cand_rows = conn.execute(
             f"""
             SELECT row_idx, asin, confidence, verdict, sales_rank, amz_pack,
@@ -2007,6 +2025,7 @@ def export_analytics_run(
                    json_extract(data_json, '$.scores') AS scores_json
             FROM analytics_candidates
             WHERE run_id=? {_exp_rank_clause}
+                  {_wanted_clause}
             ORDER BY confidence DESC
             """,
             (run_id,),
@@ -2102,11 +2121,15 @@ def export_analytics_run(
  
     wb = Workbook(write_only=True)
  
+    # skip_rejected: a run with 137k rejected rows made the workbook too big to download
+    # (2026-12-15); the big pile is left out of BOTH the query above and the sheets below.
     for sheet_name, verdict_key in [
         ("Approved", "verified"),
         ("Review", "review"),
         ("Not Approved", "not_approved"),
     ]:
+        if verdict_key not in wanted:
+            continue
         ws = wb.create_sheet(sheet_name)
         ws.append(_hdr_row(ws, cand_hdr))
         for row in buckets[verdict_key]:
@@ -2116,12 +2139,15 @@ def export_analytics_run(
             ws.append(row)
  
     # Not Found sheet — unaffected by rank filter
-    ws_nf = wb.create_sheet("Not Found")
-    ws_nf.append(_hdr_row(ws_nf, [
-        "Row", "Source UPC", "Source Item ID", "Source Title", "Source Brand",
-    ] + keyword_cols + pt_cols))
+    if "not_found" not in wanted:
+        found_idxs = set(src_by_idx)      # pretend everything was found: the loop below writes nothing
+    ws_nf = wb.create_sheet("Not Found") if "not_found" in wanted else None
+    if ws_nf is not None:
+        ws_nf.append(_hdr_row(ws_nf, [
+            "Row", "Source UPC", "Source Item ID", "Source Title", "Source Brand",
+        ] + keyword_cols + pt_cols))
     for idx in sorted(src_by_idx.keys()):
-        if idx in found_idxs:
+        if ws_nf is None or idx in found_idxs:
             continue
         src = src_by_idx[idx]
         raw = src.get("_raw") or {}

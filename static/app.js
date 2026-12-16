@@ -5518,8 +5518,8 @@
     const ok = await showConfirm({
       title: "AI check Review items?",
       message: `Claude suggests approve / reject / uncertain for ${n.toLocaleString()} Review item${n === 1 ? "" : "s"} ` +
-        `(estimated ${cost < 0.01 ? "<$0.01" : "~$" + cost.toFixed(2)}). Nothing changes until you review the suggestions ` +
-        "and click Apply AI decisions.",
+        `(estimated ${cost < 0.01 ? "<$0.01" : "~$" + cost.toFixed(2)}${est.cost_basis ? ", " + est.cost_basis : ""}). ` +
+        "Nothing changes until you review the suggestions and click Apply AI decisions.",
       confirmText: "Start", cancelText: "Cancel",
     });
     if (!ok) return;
@@ -6222,10 +6222,11 @@
     renderAnalyticsRunDetail(state.analyticsRun.data);
   }
 
-  function exportAnalyticsRunCsv() {
+  function exportAnalyticsRunCsv(sheetsCsv = "") {
     const id = state.analyticsRun.id;
     if (!id) return;
     const params = new URLSearchParams();
+    if (sheetsCsv) params.set("sheets", sheetsCsv);
     const rm = state.analyticsRun.rankMin || 0;
     const rx = state.analyticsRun.rankMax || 0;
     const sn = state.analyticsRun.skipNullRank || false;
@@ -6440,7 +6441,29 @@
     $("#view-analytics")?.classList.remove("hidden");
     loadAnalyticsRuns();
   });
-  $("#analytics-run-export")?.addEventListener("click", exportAnalyticsRunCsv);
+  $("#analytics-run-export")?.addEventListener("click", (e) => {
+    // pick the sheets first (a 137k-row Not Approved pile once made the file undownloadable)
+    const menu = $("#analytics-export-menu");
+    if (!menu) return exportAnalyticsRunCsv();
+    const r = e.currentTarget.getBoundingClientRect();
+    menu.style.top = `${r.bottom + 6}px`;
+    menu.style.left = `${Math.max(8, r.right - 200)}px`;
+    menu.classList.toggle("hidden");
+  });
+  document.addEventListener("click", (e) => {
+    const menu = $("#analytics-export-menu");
+    if (menu && !menu.classList.contains("hidden")
+        && !menu.contains(e.target) && !e.target.closest("#analytics-run-export")) {
+      menu.classList.add("hidden");
+    }
+  });
+  $("#analytics-export-go")?.addEventListener("click", () => {
+    const menu = $("#analytics-export-menu");
+    const picked = [...menu.querySelectorAll("input[data-sheet]:checked")].map(x => x.dataset.sheet);
+    if (!picked.length) { showToast("Pick at least one sheet.", "info"); return; }
+    menu.classList.add("hidden");
+    exportAnalyticsRunCsv(picked.length === 4 ? "" : picked.join(","));
+  });
 
   // Verdict tabs — fetch page 1 from server on every tab switch.
   // Subsequent page navigation also fetches from the server (50 rows/page),
