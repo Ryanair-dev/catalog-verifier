@@ -302,6 +302,13 @@ def _flatten_product(p: dict, s30: dict, s90: dict) -> dict:
         # there) -- additive, existing callers never read these keys.
         "ean": next(iter(p.get("eanList") or []), None),
         "upc": next(iter(p.get("upcList") or []), None),
+        # Keepa-export columns the CORP SKU Review's Keepa sheet carries (Size, Product Codes:
+        # PartNumber, Model, Unit Details: Unit Value) -- additive, other callers ignore them.
+        "size": p.get("size"),
+        "part_number": p.get("partNumber"),
+        "model": p.get("model"),
+        "unit_value": (p.get("unitCount") or {}).get("unitValue") if isinstance(p.get("unitCount"), dict) else None,
+        "unit_type": (p.get("unitCount") or {}).get("unitType") if isinstance(p.get("unitCount"), dict) else None,
     }
     if isinstance(p.get("variationCSV"), list):
         row["variation_asin"] = ",".join(v for v in p["variationCSV"][1:] if isinstance(v, str))

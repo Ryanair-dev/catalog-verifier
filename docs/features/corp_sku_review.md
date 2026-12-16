@@ -41,25 +41,44 @@ Due: Mondays by 12:00 PM. The app runs it at **08:00 America/New_York**. If the 
    **verified** candidate goes into Analytics. Review candidates (up to 5 per item) go to the
    "Check ASINs" sheet. A failed search never stops the file.
    The same CORP SKU twice on the board (two lots) is searched once.
-4. **Keepa** `fetch_products` (2-day cache) for every ASIN, then **Approved + Storage fee** from
-   `vendor_offers_template_export.enrich_asins` (SP-API restrictions + catalog dimensions; this
-   replaces RevSeller). Storage falls back to the Keepa-volume estimate.
-5. **qty/case** from the vendor title: the last "Case/Box/Pack/... of N", "(Each)" = 1, else
-   SellerCloud QtyPerCase. **amz pack** in the same unit: pieces in the Amazon listing
-   (`pack_multiplier.listing_units` on the Amazon title) when qty/case counts pieces, else the
-   FBA SKU's `_QY<n>`, else Keepa package qty, else 1. Unsure cells are yellow (`FFF2CC`).
-6. **Workbook** (built with openpyxl, no template file needed):
-   - `Analytics`: the manual CORP layout (CORP SKU, main SKU, FBA sku, ASIN, Link, Approved, MPN,
-     Vendor Title, Amazon title, qty, qty/case, Est. Monthly Units Sold, amz pack, Case cost,
-     Product Cost, Product cost * amz pack, BB current/30d/90d, Net Profit, Net Margin, ROI,
-     FBA/Referral/Storage/Prep fees, ranks, BB seller + shares, Amazon %, FBM/FBA sellers,
-     Brand, Category, Ratings, Variation Parent). Formulas follow Ryan's analytics-final-filler
-     skill: BB fallback current→30d→90d coloured green/yellow/pink, Referral 8% under $10 else
-     15%, Prep 0.25, Net Profit / Margin / ROI. Rows with an ASIN first (A-Z), the rest after.
-   - `Order`: empty, template headers + EXT/Total formulas.
-   - `Keepa`: Keepa-export headers, one row per ASIN.
-   - `offer`: the Monday list (Item, Our sku, Unit price, Units, Debit Memo Reason).
-   - `Check ASINs`: only when there are review candidates.
+4. **Keepa** `fetch_products` (2-day cache) for every ASIN. An **Amazon-search** pick whose brand
+   shares no word with the vendor's (SellerCloud brand/manufacturer + the vendor title's first word
+   vs Keepa brand + the Amazon title's first two words) is moved to "Check ASINs" with the reason
+   (CT0302-1: Cardinal vs a Covidien listing). FBA-sku and Pair Library ASINs are never moved.
+   Then **Approved + Storage fee** from `vendor_offers_template_export.enrich_asins` (SP-API
+   restrictions + catalog dimensions; replaces RevSeller). Approved is the tool's own status
+   as is (CAN_SELL / NEEDS_APPROVAL / RESTRICTED / DOG): Dina said the RevSeller words
+   (Sell/Appr) are not needed when the status comes from the app.
+   Storage = the **Q4 peak** fee in Oct-Dec (Amazon's rate is ~3x then), off-peak otherwise; the
+   Keepa-volume estimate is the fallback (x 2.40/0.78 in Q4).
+5. **One row per CORP SKU**: several board lines of the same SKU (lots) become one Analytics row
+   with the units added up (a cell note when their unit prices differ); the `offer` sheet keeps
+   every board line. **qty/case and amz pack in the same unit** (`case_and_pack`): the vendor
+   title gives "inner x case" ("100/pk (Case of 10)", `inner_qty` + `title_qty`), the listing's
+   piece count comes from `pack_multiplier.listing_units` on the Amazon title, else Keepa
+   Unit Value. Listing count known → the case is counted in pieces (100 x 10 = 1000, pack = 100);
+   no inner pack → qty/case = "Case of N", pack = listing count. Listing count unknown and an
+   inner pack exists → decided **by price** like a person does (cost of one listing vs Buy Box
+   between 5% and 100%); still undecided → pieces, yellow, with a note saying both options.
+   A Pair Library pack wins. Rows without an ASIN keep the vendor's "Case of N", pack 1.
+   Yellow (`FFF2CC`) + a cell note = check it.
+6. **Workbook, built from the team's template** `templates/offer_analytics_template.xlsx` (a copy
+   of `Ecom Analytics\Ryan\Offer Analytics Requests offer analytics template.xlsx`; update the
+   copy when the template changes). The Analytics sheet is rebuilt in the CORP order with each
+   header's template style, width and conditional formatting (matched by header text; UPC/EAN →
+   CORP SKU, Item ID → MPN; the added main SKU / FBA sku / qty/case / Case cost copy a neighbour's
+   style); freeze at F2. Filled like the `analytics-final-filler` skill: Keepa columns with 0
+   when Keepa has nothing (BB seller "-"), BB current → 30d → 90d coloured green/yellow/pink,
+   Referral `=BB*0.08` under $10 else `*0.15`, Prep 0.25, Product Cost `=Case cost/qty per case`,
+   Net Profit / Margin / ROI. Link = a plain hyperlink (formula links show nothing in Protected
+   View, so nothing was clickable in the emailed file). Numeric MPNs are numbers. "Currently
+   unavailable" note on amz pack when Keepa shows no Buy Box and no offers.
+   - `Order`: the template's own sheet (Table1) untouched.
+   - `Keepa`: Keepa-export headers incl. Size, PartNumber, Model, UPC, Unit Value.
+   - `offer`: Item, Our sku, Unit price, Units (every board line).
+   - `Check ASINs`: only while `CORP_REVIEW_EMAIL_DETAILS` is on (testing) and there are
+     candidates; Lalita's copy has no such sheet.
+   Without the template file the old plain layout is used.
 7. **Output**: saved to Settings > Saved files (`job_results`, 14 days) and emailed with
    `services/graph_mail.py` (from datateamautomations@fordmed.com, `OUTLOOK_*` vars) to
    `CORP_REVIEW_EMAIL_TO` (+ `_CC`), subject "CORP SKU Review MM.DD.YYYY", body "Hi, Lalita!
@@ -130,3 +149,24 @@ Needs the data sources the app already uses: Azure SQL, Keepa, SP-API.
 - Ryan: email instead of Teams, first to Dina + Ryan, later Lalita → `send_email` via
   `graph_mail`; `CORP_REVIEW_TEAMS_WEBHOOK_URL` removed.
 - Ryan: look up ASINs in the app's own Pair Library before searching Amazon → step 3.
+
+**2026-12-16** — Built from the team template, filled like the filler skill (Dina's review of 12/14).
+- Dina compared the emailed 12/14 file with the one she fixed and sent to Lalita. Found: qty/case
+  in the wrong unit when the vendor title has an inner pack (364992 "100/pk (Case of 10)" → 10,
+  should be 1000 with a Pack-of-100 listing; 364953 4 → 200; RTP06 5 → 720), so the cost per
+  listing was 100x off; repeated CORP SKUs not merged; 
+  links not clickable (HYPERLINK formulas have no cached value, Protected View shows nothing);
+  Storage Fee ~3x too low (off-peak rate in December; her values are the Q4 peak ones); Keepa
+  sheet missing Size/PartNumber/Model/UPC/Unit Value; blanks where the filler gives 0; the
+  Amazon search picked a Covidien listing for a Cardinal item (CT0302-1 → B01BQA4TBI).
+- Dina asked for the file to start from her template and be filled exactly like the
+  analytics-final-filler skill. Changed: steps 4-6 above. `services/keepa.py` `_flatten_product`
+  now also returns size / part_number / model / unit_value / unit_type (additive).
+- Approved keeps using the app's own eligibility check (the Toolbox one, cached 14 days), not
+  RevSeller, and keeps its own words (CAN_SELL / NEEDS_APPROVAL ...). Dina used RevSeller in
+  12/14 only because the tool had nothing for some ASINs; she does not need Sell/Appr.
+- Verified offline (no live calls): the 12/14 run rebuilt from the emailed file's inputs
+  (Monday list, search picks, Keepa) and compared with Dina's file, see the PR text.
+- **Needs a backend restart.** Not changed: the Amazon search itself; it still misses brand-new
+  listings (12/14: RTP06, DS48-11, 31319281, 441400 were found by hand).
+
