@@ -852,6 +852,14 @@
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
               Export Excel
             </button>
+            <div id="analytics-export-menu" class="hidden" style="position:fixed;z-index:120;background:#fff;border:1px solid #e2e8f0;border-radius:10px;box-shadow:0 10px 30px rgba(15,23,42,.18);padding:10px 14px;font-size:12px;min-width:190px;">
+              <div class="font-semibold mb-1" style="color:#334155;">Sheets to export</div>
+              <label style="display:flex;gap:6px;align-items:center;padding:3px 0;cursor:pointer;"><input type="checkbox" data-sheet="approved" checked> Approved</label>
+              <label style="display:flex;gap:6px;align-items:center;padding:3px 0;cursor:pointer;"><input type="checkbox" data-sheet="review" checked> Review</label>
+              <label style="display:flex;gap:6px;align-items:center;padding:3px 0;cursor:pointer;"><input type="checkbox" data-sheet="not_approved" checked> Not Approved</label>
+              <label style="display:flex;gap:6px;align-items:center;padding:3px 0;cursor:pointer;"><input type="checkbox" data-sheet="not_found" checked> Not Found</label>
+              <button id="analytics-export-go" class="btn btn-primary text-xs" style="margin-top:8px;width:100%;">Download</button>
+            </div>
           </div>
         </header>
 
@@ -1048,6 +1056,7 @@
                     <input id="analytics-run-search" type="text" class="input text-sm w-full" placeholder="Search title, keyword, brand, ASIN, UPC…" />
                   </div>
                   <button id="analytics-run-image-filter" class="btn btn-secondary text-xs" style="white-space:nowrap; flex-shrink:0;" title="Click to cycle: everything → only pairs the image check answered → only problem rows (⚑ Images differ / image?).">Img filter</button>
+                  <button id="analytics-run-base-filter" class="btn btn-secondary text-xs" style="white-space:nowrap; flex-shrink:0;" title="Only candidates where the public barcode database disagrees with the verdict: rejected rows the DB calls the same product (possible missed matches), and approved rows the DB doubts.">Barcode DB filter</button>
                   <div class="flex items-center gap-2" style="flex-shrink:0; border-left:1px solid #e2e8f0; padding-left:10px;">
                     <span class="text-xs" style="color:#64748b; white-space:nowrap;">BSR</span>
                     <input id="analytics-run-rank-min" type="number" min="0" step="10000" class="input text-xs" style="width:80px;" placeholder="Min" />
@@ -3391,7 +3400,7 @@
   <!-- Each script exactly once: a second app.js / create_po.js tag runs the whole app twice
        (two click handlers per button, e.g. two runs created per "Start run"). -->
   <script src="https://unpkg.com/@lottiefiles/lottie-player@2.0.8/dist/lottie-player.js"></script>
-  <script src="/static/app.js?v=99"></script>
+  <script src="/static/app.js?v=107"></script>
   <script src="/static/families.js?v=10"></script>
   <script src="/static/create_po.js?v=28"></script>
 </body>

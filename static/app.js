@@ -5484,6 +5484,21 @@
     await _fetchVerdictPage(state.analyticsRun.tab || "All", 1);
   });
 
+  $("#analytics-run-base-filter")?.addEventListener("click", async () => {
+    // on/off: only candidates where the barcode database disagrees with the verdict
+    const on = !state.analyticsRun.baseFilter;
+    state.analyticsRun.baseFilter = on;
+    const b = $("#analytics-run-base-filter");
+    if (b) {
+      b.textContent = on ? "Barcode DB: suspects" : "Barcode DB filter";
+      b.style.background = on ? "#fef3c7" : "";
+      b.style.borderColor = on ? "#fcd34d" : "";
+    }
+    state.analyticsRun.tabPageData = {};
+    state.analyticsRun.page = 1;
+    await _fetchVerdictPage(state.analyticsRun.tab || "All", 1);
+  });
+
   $("#analytics-run-image-check-stop")?.addEventListener("click", async () => {
     const id = state.analyticsRun.id; if (!id) return;
     try { await api(`/api/analytics/runs/${id}/vision_check/stop`, { method: "POST" }); } catch (_) {}
@@ -5503,8 +5518,8 @@
     const ok = await showConfirm({
       title: "AI check Review items?",
       message: `Claude suggests approve / reject / uncertain for ${n.toLocaleString()} Review item${n === 1 ? "" : "s"} ` +
-        `(estimated ${cost < 0.01 ? "<$0.01" : "~$" + cost.toFixed(2)}). Nothing changes until you review the suggestions ` +
-        "and click Apply AI decisions.",
+        `(estimated ${cost < 0.01 ? "<$0.01" : "~$" + cost.toFixed(2)}${est.cost_basis ? ", " + est.cost_basis : ""}). ` +
+        "Nothing changes until you review the suggestions and click Apply AI decisions.",
       confirmText: "Start", cancelText: "Cancel",
     });
     if (!ok) return;
@@ -5714,8 +5729,10 @@
       if (verdict) url += `&verdict=${encodeURIComponent(verdict)}`;
       if (searchQ) url += `&search=${encodeURIComponent(searchQ)}`;
       if (state.analyticsRun.imageFilter) url += `&image_verdict=${state.analyticsRun.imageFilter}`;
+      if (state.analyticsRun.baseFilter) url += `&base_suspects=1`;
       const j = await api(url);
       if (!state.analyticsRun.tabPageData) state.analyticsRun.tabPageData = {};
+      state.analyticsRun.baseSuspectsCount = j.base_suspects_count;
       state.analyticsRun.tabPageData[tab] = {
         serverPage: page,
         candidates: j.candidates || [],
@@ -5846,7 +5863,9 @@
                     : tab === "Review"        ? (run.review_count       ?? 0)
                     : tab === "Not Approved"  ? (run.not_approved_count ?? 0)
                     : (run.total_candidates_found ?? cand.length);
-      totalRows  = dbTotal;
+      totalRows  = (state.analyticsRun.baseFilter && state.analyticsRun.baseSuspectsCount != null)
+                 ? state.analyticsRun.baseSuspectsCount
+                 : dbTotal;
       totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
       pageRows   = rows; // server already sent the right page
     } else {
@@ -5979,7 +5998,7 @@
             ${queryAgentDetails}
           </td>
           <td class="analytics-keyword-column analytics-keyword-spec-column${showKeywordColumns ? "" : " hidden"}" style="white-space:normal;overflow-wrap:anywhere;color:#0369a1;">${escapeHtml(keywordFields.keyword_specs || "")}</td>
-          <td class="font-mono text-xs"><a href="${escapeHtml(_amazonUrl(c.asin))}" target="_blank" rel="noopener noreferrer" title="Open on Amazon" style="color:#4f46e5;text-decoration:none;">${escapeHtml(c.asin || "")}</a>${conflictBadge}${imageBadge}</td>
+          <td class="font-mono text-xs"><a href="${escapeHtml(_amazonUrl(c.asin))}" target="_blank" rel="noopener noreferrer" title="Open on Amazon" style="color:#4f46e5;text-decoration:none;">${escapeHtml(c.asin || "")}</a>${conflictBadge}${imageBadge}${_upcBaseMarkHtml(c)}</td>
           <td class="analytics-amazon-title-column">${amzThumb}
             ${amzItemName
               ? `<div class="text-sm" style="color:#166534;font-weight:600;white-space:normal;overflow-wrap:anywhere;">${escapeHtml(amzItemName)}</div>
@@ -6029,21 +6048,39 @@
     if (info.state === "found") {
       const imgs = info.images || [];
       const thumb = imgs.length
-        ? `<img src="${escapeHtml(imgs[0])}" class="amz-thumb" data-imgs="${encodeURIComponent(JSON.stringify(imgs))}" loading="lazy" alt="" title="Click: photos of the vendor's product (UPC database)" referrerpolicy="no-referrer" onerror="this.remove()" style="width:30px;height:30px;object-fit:contain;border-radius:4px;background:#fff;border:1px solid #e2e8f0;cursor:zoom-in;flex:none;">`
+        ? `<img src="${escapeHtml(imgs[0])}" class="amz-thumb" data-imgs="${encodeURIComponent(JSON.stringify(imgs))}" loading="lazy" alt="" title="Click: photos of the vendor's product (from the public barcode database)" referrerpolicy="no-referrer" onerror="this.remove()" style="width:30px;height:30px;object-fit:contain;border-radius:4px;background:#fff;border:1px solid #e2e8f0;cursor:zoom-in;flex:none;">`
         : "";
       const mark = info.vendor_match === "conflict"
         ? `<span class="has-tooltip" data-tooltip="The UPC database says this code names a DIFFERENT product than the vendor row describes — the offer's barcode may be wrong. Check before trusting search results for this row." style="padding:0 5px;border-radius:4px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-weight:700;cursor:help;flex:none;">⚠ code?</span>`
         : "";
       return `<div style="display:flex;align-items:center;gap:6px;font-size:11px;color:#64748b;">${thumb}
-        <span style="white-space:normal;overflow-wrap:anywhere;"><b style="color:#0369a1;">UPC base:</b> ${escapeHtml(info.title || "")}</span>${mark}</div>`;
+        <span style="white-space:normal;overflow-wrap:anywhere;"><b style="color:#0369a1;">Barcode DB:</b> ${escapeHtml(info.title || "")}</span>${mark}</div>`;
     }
     if (info.state === "unknown") {
-      return `<span class="text-xs" style="color:#cbd5e1;">UPC base: code not in the database</span>`;
+      return `<span class="text-xs" style="color:#cbd5e1;">Barcode DB: nothing on this barcode</span>`;
     }
     if (info.state === "not_fetched") {
-      return `<button class="row-action-btn upc-db-check" data-upc="${escapeHtml(upc)}" title="${escapeHtml(info.error || "Ask the public UPC database what this barcode names")}">UPC base: check now</button>`;
+      return `<button class="row-action-btn upc-db-check" data-upc="${escapeHtml(upc)}" title="${escapeHtml(info.error || "Ask the public barcode database what product this barcode is registered to")}">What does this barcode sell as?</button>`;
     }
-    return `<span class="text-xs" style="color:#cbd5e1;" title="${escapeHtml(info.error || "")}">UPC base: lookup error</span>`;
+    return `<span class="text-xs" style="color:#cbd5e1;" title="${escapeHtml(info.error || "")}">Barcode DB: lookup failed</span>`;
+  }
+
+  // The mark is computed SERVER-side (candidate.base_agree, same code as the suspects filter)
+  // and shows ONLY when the barcode database DISAGREES with the verdict:
+  //   approved / review  -> yellow (approved, but the DB doubts it)
+  //   not approved       -> green  (rejected, but the DB says same product)
+  function _upcBaseMarkHtml(c) {
+    const agree = c.base_agree || "";
+    if (!agree || agree === "unknown") return "";
+    const rejected = (c.verdict || "").toLowerCase() === "not_approved";
+    const what = `Public barcode database: the vendor's barcode sells as "${c.base_db_title || ""}". Compared with this listing's title - a hint for your eyes, not part of the score.`;
+    if (agree === "ok" && rejected) {
+      return `<span class="has-tooltip" data-tooltip="${escapeHtml(what + " The names AGREE although this candidate was rejected - worth a second look.")}" style="display:inline-block;margin-left:4px;padding:1px 6px;font-size:0.68rem;font-weight:600;border-radius:4px;background:#f0fdf4;color:#166534;border:1px solid #bbf7d0;cursor:help;">✓ barcode DB</span>`;
+    }
+    if (agree === "conflict" && !rejected) {
+      return `<span class="has-tooltip" data-tooltip="${escapeHtml(what + " The names DISAGREE - look at this candidate first.")}" style="display:inline-block;margin-left:4px;padding:1px 6px;font-size:0.68rem;font-weight:700;border-radius:4px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;cursor:help;">⚠ barcode DB</span>`;
+    }
+    return "";
   }
 
   function _fillUpcDbSlots(container) {
@@ -6055,14 +6092,16 @@
       _upcDbSeen[key] = _upcDbSeen[key]
         || api(`/api/analytics/upc_info?upc=${encodeURIComponent(upc)}&vendor_title=${encodeURIComponent(vtitle)}`)
              .catch(() => null);
-      _upcDbSeen[key].then(info => { slot.innerHTML = _upcDbCardHtml(info, upc); });
+      _upcDbSeen[key].then(info => {
+        slot.innerHTML = _upcDbCardHtml(info, upc);
+      });
     });
     container.querySelectorAll(".upc-db-slot").forEach(slot => {
       slot.addEventListener("click", async (e) => {
         const btn = e.target.closest(".upc-db-check");
         if (!btn) return;
         btn.disabled = true;
-        btn.textContent = "asking the UPC base…";
+        btn.textContent = "asking the barcode database…";
         const upc = btn.dataset.upc;
         const vtitle = slot.dataset.vtitle || "";
         try {
@@ -6071,7 +6110,7 @@
           slot.innerHTML = _upcDbCardHtml(info, upc);
         } catch (err) {
           btn.disabled = false;
-          btn.textContent = "UPC base: check now";
+          btn.textContent = "What does this barcode sell as?";
           showToast("UPC lookup failed: " + (err.message || err), "error");
         }
       });
@@ -6183,10 +6222,11 @@
     renderAnalyticsRunDetail(state.analyticsRun.data);
   }
 
-  function exportAnalyticsRunCsv() {
+  function exportAnalyticsRunCsv(sheetsCsv = "") {
     const id = state.analyticsRun.id;
     if (!id) return;
     const params = new URLSearchParams();
+    if (sheetsCsv) params.set("sheets", sheetsCsv);
     const rm = state.analyticsRun.rankMin || 0;
     const rx = state.analyticsRun.rankMax || 0;
     const sn = state.analyticsRun.skipNullRank || false;
@@ -6401,7 +6441,29 @@
     $("#view-analytics")?.classList.remove("hidden");
     loadAnalyticsRuns();
   });
-  $("#analytics-run-export")?.addEventListener("click", exportAnalyticsRunCsv);
+  $("#analytics-run-export")?.addEventListener("click", (e) => {
+    // pick the sheets first (a 137k-row Not Approved pile once made the file undownloadable)
+    const menu = $("#analytics-export-menu");
+    if (!menu) return exportAnalyticsRunCsv();
+    const r = e.currentTarget.getBoundingClientRect();
+    menu.style.top = `${r.bottom + 6}px`;
+    menu.style.left = `${Math.max(8, r.right - 200)}px`;
+    menu.classList.toggle("hidden");
+  });
+  document.addEventListener("click", (e) => {
+    const menu = $("#analytics-export-menu");
+    if (menu && !menu.classList.contains("hidden")
+        && !menu.contains(e.target) && !e.target.closest("#analytics-run-export")) {
+      menu.classList.add("hidden");
+    }
+  });
+  $("#analytics-export-go")?.addEventListener("click", () => {
+    const menu = $("#analytics-export-menu");
+    const picked = [...menu.querySelectorAll("input[data-sheet]:checked")].map(x => x.dataset.sheet);
+    if (!picked.length) { showToast("Pick at least one sheet.", "info"); return; }
+    menu.classList.add("hidden");
+    exportAnalyticsRunCsv(picked.length === 4 ? "" : picked.join(","));
+  });
 
   // Verdict tabs — fetch page 1 from server on every tab switch.
   // Subsequent page navigation also fetches from the server (50 rows/page),

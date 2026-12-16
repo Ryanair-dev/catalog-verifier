@@ -50,17 +50,42 @@ PRICING = {
 # Cost estimation
 # --------------------------------------------------------------------------- #
 
+def _ledger_averages(model: str) -> tuple[float, float, str] | None:
+    """Real average tokens per call for this model, from our own cost ledger.
+    The hardcoded averages went stale the moment the prompt grew (350 assumed vs 3311 real:
+    the P&G run was promised $10 and cost $58, 2026-12-15) - past calls don't lie."""
+    try:
+        from services import database
+        with database._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*), SUM(tokens_in), SUM(tokens_out) FROM ai_cost "
+                "WHERE model=? AND step LIKE 'AI %'", (model,),
+            ).fetchone()
+        if row and row[0] and int(row[0]) >= 20:
+            n = int(row[0])
+            return float(row[1] or 0) / n, float(row[2] or 0) / n, f"average of {n} past calls"
+    except Exception:  # noqa: BLE001 - estimation must never break the page
+        pass
+    return None
+
+
 def estimate_cost(candidate_count: int, model: str = "claude-sonnet-4-6") -> dict:
     batches   = (candidate_count + BATCH_SIZE - 1) // BATCH_SIZE
     price     = PRICING.get(model) or PRICING["claude-sonnet-4-6"]
-    in_tok    = batches * AVG_INPUT_TOKENS
-    out_tok   = batches * AVG_OUTPUT_TOKENS
+    measured  = _ledger_averages(model)
+    if measured:
+        avg_in, avg_out, basis = measured
+    else:
+        avg_in, avg_out, basis = AVG_INPUT_TOKENS, AVG_OUTPUT_TOKENS, "defaults (no history yet)"
+    in_tok    = batches * avg_in
+    out_tok   = batches * avg_out
     cost_usd  = (in_tok / 1000) * price["input"] + (out_tok / 1000) * price["output"]
     duration  = batches * AVG_LATENCY_MS / MAX_WORKERS
     return {
         "candidate_count":    candidate_count,
         "model":              model,
         "cost_usd_est":       round(cost_usd, 4),
+        "cost_basis":         basis,
         "duration_ms_est":    int(duration),
     }
 
@@ -497,8 +522,12 @@ def _pipeline(run_id: int, verdict_filter: str) -> None:
                 except Exception:
                     pass
 
+            # RESUME, not re-bill: candidates the AI already answered (ai_verdict set) are
+            # skipped, so stopping a big check and continuing later only pays for the remainder
+            # (the P&G run stopped at ~30k of 48k answered, 2026-12-15).  A fresh opinion on
+            # everything = start a fresh run.
             q      = ("SELECT row_idx, asin, data_json FROM analytics_candidates "
-                      "WHERE run_id=?")
+                      "WHERE run_id=? AND (ai_verdict IS NULL OR ai_verdict='')")
             params: list = [run_id]
             if verdict_filter:
                 verdicts = [v.strip() for v in verdict_filter.split(",") if v.strip()]

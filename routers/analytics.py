@@ -263,6 +263,7 @@ def get_run_detail(
     ai_verdict: str = "",
     image_verdict: str = "",
     search: str = "",
+    base_suspects: int = 0,
 ) -> dict[str, Any]:
     """
     Return a single run row + up to `limit` candidates.
@@ -424,11 +425,74 @@ def get_run_detail(
         ).fetchall()
         ai_verdict_counts = {r["ai_verdict"]: r["cnt"] for r in ai_count_rows}
 
+        # "Barcode DB suspects" filter: candidates where the public barcode database DISAGREES
+        # with the verdict - rejected but the DB says same product (a false-negative suspect), or
+        # approved/review but the DB says a different product.  The name comparison cannot run in
+        # SQL, so the tab's keys are walked once in Python and the page is picked from the result.
+        base_suspects_count: int | None = None
+        pair_params: list = []
+        if base_suspects:
+            from services.analytics.upc_lookup import get_cached, titles_agree
+            src_upc = {
+                r["row_idx"]: (json.loads(r["data_json"] or "{}").get("upc") or "")
+                for r in conn.execute(
+                    "SELECT row_idx, data_json FROM analytics_catalog_rows WHERE run_id=?",
+                    (run_id,),
+                ).fetchall()
+            }
+            db_titles: dict[str, str | None] = {}
+            keys = conn.execute(
+                f"SELECT row_idx, asin, verdict, "
+                f"COALESCE(json_extract(data_json,'$.amazon.matching_title'), "
+                f"json_extract(data_json,'$.amazon.title'), '') AS amz_title "
+                f"FROM analytics_candidates {where} "
+                f"ORDER BY confidence DESC, row_idx, asin",
+                _base([]),
+            ).fetchall()
+            suspects: list[tuple[int, str]] = []
+            for k in keys:
+                upc = src_upc.get(k["row_idx"]) or ""
+                if upc not in db_titles:
+                    info = get_cached(upc) or {}
+                    db_titles[upc] = info.get("title") if info.get("state") == "found" else None
+                title = db_titles[upc]
+                if not title:
+                    continue
+                agree = titles_agree(title, k["amz_title"] or "")
+                rejected = (k["verdict"] or "") == "not_approved"
+                if (agree == "ok" and rejected) or (agree == "conflict" and not rejected):
+                    suspects.append((k["row_idx"], k["asin"]))
+            base_suspects_count = len(suspects)
+            page_pairs = suspects[offset:offset + limit]
+            if page_pairs:
+                where += " AND (" + " OR ".join("(row_idx=? AND asin=?)" for _ in page_pairs) + ")"
+                pair_params = [x for pair in page_pairs for x in pair]
+            else:
+                where += " AND 1=0"
         cand_rows = conn.execute(
             f"SELECT {select_cols} FROM analytics_candidates {where} "
             f"ORDER BY confidence DESC, row_idx, asin LIMIT ? OFFSET ?",
-            _base([limit, offset]),
+            _base(pair_params + [limit, 0 if base_suspects else offset]),
         ).fetchall()
+
+    # Barcode-DB hint per returned candidate (cache-only, page rows only): the single source of
+    # truth for the UI's marks AND the suspects filter, so they can never disagree.
+    _src_upc: dict[int, str] = {}
+    _db_titles: dict[str, str] = {}
+    _agree = None
+    if cand_rows:
+        try:
+            from services.analytics.upc_lookup import get_cached, titles_agree as _agree
+            with database._connect() as conn2:
+                _src_upc = {
+                    r[0]: (json.loads(r[1] or "{}").get("upc") or "")
+                    for r in conn2.execute(
+                        "SELECT row_idx, data_json FROM analytics_catalog_rows WHERE run_id=?",
+                        (run_id,),
+                    ).fetchall()
+                }
+        except Exception:  # noqa: BLE001 - hints only, never break the page
+            _agree = None
 
     candidates: list[dict] = []
     for c in cand_rows:
@@ -441,6 +505,16 @@ def get_run_detail(
             d["data"] = json.loads(d.pop("data_json") or "{}")
         except (ValueError, TypeError):
             d["data"] = {}
+        if _agree is not None:
+            upc_key = _src_upc.get(d.get("row_idx")) or ""
+            if upc_key not in _db_titles:
+                cached = get_cached(upc_key) or {}
+                _db_titles[upc_key] = (cached.get("title") or "") if cached.get("state") == "found" else ""
+            if _db_titles[upc_key]:
+                amz = (d.get("data") or {}).get("amazon") or {}
+                d["base_db_title"] = _db_titles[upc_key]
+                d["base_agree"] = _agree(_db_titles[upc_key],
+                                         amz.get("matching_title") or amz.get("title") or "")
         # Expose sales_rank at the top level for the UI; also pull from
         # data.amazon.sales_rank for rows that predate the column migration.
         if d.get("sales_rank") is None:
@@ -757,6 +831,8 @@ def get_run_detail(
             resp["learned_brands"] = []
     if ai_filtered_count is not None:
         resp["ai_filtered_count"] = ai_filtered_count
+    if base_suspects_count is not None:
+        resp["base_suspects_count"] = base_suspects_count
     return resp
 
 
@@ -1300,16 +1376,19 @@ def ai_check_estimate(run_id: int, verdict: str = "review") -> dict[str, Any]:
     with database._connect() as conn:
         conn.row_factory = sqlite3.Row
         verdicts = [v.strip() for v in verdict.split(",") if v.strip() and v.strip() != "all"]
+        # count only what a run would actually ASK: already-answered candidates are skipped by
+        # the check itself (resume, 2026-12-15), so they must not be priced either
+        unanswered = " AND (ai_verdict IS NULL OR ai_verdict='')"
         if verdicts:
             placeholders = ",".join("?" * len(verdicts))
             row = conn.execute(
                 f"SELECT COUNT(*) AS cnt FROM analytics_candidates "
-                f"WHERE run_id=? AND verdict IN ({placeholders})",
+                f"WHERE run_id=? AND verdict IN ({placeholders}){unanswered}",
                 [run_id] + verdicts,
             ).fetchone()
         else:
             row = conn.execute(
-                "SELECT COUNT(*) AS cnt FROM analytics_candidates WHERE run_id=?",
+                f"SELECT COUNT(*) AS cnt FROM analytics_candidates WHERE run_id=?{unanswered}",
                 (run_id,),
             ).fetchone()
     count = row["cnt"] if row else 0
@@ -1866,6 +1945,8 @@ def export_analytics_run(
     min_rank: int = 0,
     max_rank: int = 0,
     skip_null_rank: bool = False,
+    skip_rejected: bool = False,
+    sheets: str = "",
 ):
     """
     Return a four-sheet Excel workbook filtered by the caller's rank window:
@@ -1874,6 +1955,16 @@ def export_analytics_run(
       Sheet 3 "Not Approved" — not_approved candidates
       Sheet 4 "Not Found"    — catalog rows with no Amazon match
     """
+    # sheets: the caller picks the piles ("approved,review,not_found"); empty = everything.
+    # skip_rejected stays as the old spelling of "everything but Not Approved".
+    _sheet_map = {"approved": "verified", "verified": "verified", "review": "review",
+                  "not_approved": "not_approved", "rejected": "not_approved", "not_found": "not_found"}
+    wanted = ({_sheet_map[s.strip().lower()] for s in sheets.split(",") if s.strip().lower() in _sheet_map}
+              if sheets.strip() else {"verified", "review", "not_approved", "not_found"})
+    if skip_rejected:
+        wanted.discard("not_approved")
+    if not wanted:
+        raise HTTPException(status_code=400, detail="sheets selected nothing to export")
     with database._connect() as conn:
         conn.row_factory = sqlite3.Row
         run = conn.execute(
@@ -1912,6 +2003,9 @@ def export_analytics_run(
         if _exp_run_min > 0:
             _exp_rank_clause += f" AND sales_rank IS NOT NULL AND sales_rank >= {_exp_run_min}"
  
+        _cand_wanted = sorted(wanted & {"verified", "review", "not_approved"})
+        _wanted_clause = ("AND verdict IN (" + ",".join(f"'{v}'" for v in _cand_wanted) + ")"
+                          if len(_cand_wanted) < 3 else "")
         cand_rows = conn.execute(
             f"""
             SELECT row_idx, asin, confidence, verdict, sales_rank, amz_pack,
@@ -1931,6 +2025,7 @@ def export_analytics_run(
                    json_extract(data_json, '$.scores') AS scores_json
             FROM analytics_candidates
             WHERE run_id=? {_exp_rank_clause}
+                  {_wanted_clause}
             ORDER BY confidence DESC
             """,
             (run_id,),
@@ -2026,11 +2121,15 @@ def export_analytics_run(
  
     wb = Workbook(write_only=True)
  
+    # skip_rejected: a run with 137k rejected rows made the workbook too big to download
+    # (2026-12-15); the big pile is left out of BOTH the query above and the sheets below.
     for sheet_name, verdict_key in [
         ("Approved", "verified"),
         ("Review", "review"),
         ("Not Approved", "not_approved"),
     ]:
+        if verdict_key not in wanted:
+            continue
         ws = wb.create_sheet(sheet_name)
         ws.append(_hdr_row(ws, cand_hdr))
         for row in buckets[verdict_key]:
@@ -2040,12 +2139,15 @@ def export_analytics_run(
             ws.append(row)
  
     # Not Found sheet — unaffected by rank filter
-    ws_nf = wb.create_sheet("Not Found")
-    ws_nf.append(_hdr_row(ws_nf, [
-        "Row", "Source UPC", "Source Item ID", "Source Title", "Source Brand",
-    ] + keyword_cols + pt_cols))
+    if "not_found" not in wanted:
+        found_idxs = set(src_by_idx)      # pretend everything was found: the loop below writes nothing
+    ws_nf = wb.create_sheet("Not Found") if "not_found" in wanted else None
+    if ws_nf is not None:
+        ws_nf.append(_hdr_row(ws_nf, [
+            "Row", "Source UPC", "Source Item ID", "Source Title", "Source Brand",
+        ] + keyword_cols + pt_cols))
     for idx in sorted(src_by_idx.keys()):
-        if idx in found_idxs:
+        if ws_nf is None or idx in found_idxs:
             continue
         src = src_by_idx[idx]
         raw = src.get("_raw") or {}
