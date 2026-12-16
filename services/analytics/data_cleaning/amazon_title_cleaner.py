@@ -16,6 +16,61 @@ from services.analytics.matching_core.agents.keyword_prompts import AMAZON_TITLE
 
 log = logging.getLogger(__name__)
 
+# ---- cross-run cache: a cleaned title is PAID FOR ONCE, ever (2026-12-16) -------------------
+# Re-running an offer re-cleaned the same titles for the same money.  Cleanings are keyed by the
+# title AND a hash of the prompt, so a changed prompt naturally re-cleans instead of serving
+# stale answers.
+import hashlib
+
+_CACHE_DDL = """
+CREATE TABLE IF NOT EXISTS title_clean_cache (
+    title TEXT NOT NULL,
+    prompt_hash TEXT NOT NULL,
+    cleaned TEXT NOT NULL,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (title, prompt_hash)
+)
+"""
+
+
+def _prompt_hash() -> str:
+    return hashlib.md5(AMAZON_TITLE_CLEANER_PROMPT.encode("utf-8")).hexdigest()[:12]
+
+
+def _cache_get(titles: list[str]) -> dict[str, str]:
+    """title -> cleaned for every title already paid for under the CURRENT prompt."""
+    try:
+        from services import database
+        ph = _prompt_hash()
+        out: dict[str, str] = {}
+        with database._LOCK, database._connect() as conn:
+            conn.execute(_CACHE_DDL)
+            for start in range(0, len(titles), 500):
+                chunk = titles[start:start + 500]
+                marks = ",".join("?" * len(chunk))
+                out.update({r[0]: r[1] for r in conn.execute(
+                    f"SELECT title, cleaned FROM title_clean_cache "
+                    f"WHERE prompt_hash=? AND title IN ({marks})", [ph] + chunk).fetchall()})
+        return out
+    except Exception:  # noqa: BLE001 - the cache must never break cleaning
+        log.exception("title_clean_cache read failed")
+        return {}
+
+
+def _cache_put(cleaned: dict[str, str]) -> None:
+    if not cleaned:
+        return
+    try:
+        from services import database
+        ph = _prompt_hash()
+        with database._LOCK, database._connect() as conn:
+            conn.execute(_CACHE_DDL)
+            conn.executemany(
+                "INSERT OR REPLACE INTO title_clean_cache(title, prompt_hash, cleaned) VALUES (?, ?, ?)",
+                [(k, ph, v) for k, v in cleaned.items()])
+    except Exception:  # noqa: BLE001
+        log.exception("title_clean_cache write failed")
+
 BATCH_SIZE = 20
 MAX_WORKERS = 3
 MODEL = "claude-haiku-4-5-20251001"
@@ -213,6 +268,16 @@ def clean_amazon_titles(titles: list[str], progress_cb=None, run_id: int | None 
     titles = list(dict.fromkeys(title.strip() for title in titles if title.strip()))
     if not titles:
         return {}
+    # a title cleaned in ANY earlier run is served from the cache - paid for once, ever
+    cached = _cache_get(titles)
+    titles = [t for t in titles if t not in cached]
+    if cached:
+        log.info("Amazon-title cleanup: %d of %d titles from the cache (free)",
+                 len(cached), len(cached) + len(titles))
+    if not titles:
+        if progress_cb:
+            progress_cb(len(cached), len(cached))
+        return cached
 
     claude = None
     if os.getenv("ANTHROPIC_API_KEY"):
@@ -304,6 +369,8 @@ def clean_amazon_titles(titles: list[str], progress_cb=None, run_id: int | None 
                                "titles": state["fallback_titles"] if claude is not None
                                else len(result),
                                "error": state["first_error"][:200]})
+    _cache_put(result)
+    result.update(cached)
     if failed:
         n_titles = sum(len(b) for b, _ in failed)
         raise PartialCleanup(

@@ -67,11 +67,58 @@ def run_costs(run_id: Any) -> dict:
     return {"total": total, "openai": openai, "steps": steps}
 
 
-def report() -> dict:
-    """The Reports tab's AI-cost dashboard, all four pieces in one call:
-    months (last 6, split by provider), steps (this month: who eats), runs (last 15 with
-    a cost: what one offer costs), days (last 30: the trend).  Never raises."""
-    out = {"months": [], "steps": [], "runs": [], "days": []}
+def step_call_stats(step: str, min_calls: int = 20, window: int = 500) -> dict | None:
+    """What one call of this ledger step REALLY costs, from its RECENT history:
+    {calls, avg_cost_usd (median), p10, p90, avg_in, avg_out, basis} - None until min_calls.
+
+    Estimate dialogs price from this instead of hardcoded token guesses (a stale constant
+    promised $10 for a $58 check, 2026-12-15).  Median over the last `window` calls, so one
+    freak offer cannot drag the number, and a grown prompt updates it by itself; p10/p90 give
+    an honest range instead of false precision.  Never raises."""
+    try:
+        with database._connect() as conn:
+            costs = [float(r[0] or 0) for r in conn.execute(
+                "SELECT cost_usd FROM ai_cost WHERE step=? ORDER BY id DESC LIMIT ?",
+                (step, window),
+            ).fetchall()]
+            tok = conn.execute(
+                "SELECT COUNT(*), SUM(tokens_in), SUM(tokens_out) FROM ai_cost "
+                "WHERE id IN (SELECT id FROM ai_cost WHERE step=? ORDER BY id DESC LIMIT ?)",
+                (step, window),
+            ).fetchone()
+        n = len(costs)
+        if n < min_calls:
+            return None
+        costs.sort()
+        med = costs[n // 2] if n % 2 else (costs[n // 2 - 1] + costs[n // 2]) / 2
+        return {
+            "calls": n,
+            "avg_cost_usd": med,                        # the point estimate: a MEDIAN on purpose
+            "p10": costs[max(0, int(n * 0.10) - 1)] if n >= 10 else costs[0],
+            "p90": costs[min(n - 1, int(n * 0.90))],
+            "avg_in": float(tok[1] or 0) / n, "avg_out": float(tok[2] or 0) / n,
+            "basis": f"median of last {n} calls",
+        }
+    except Exception as exc:  # noqa: BLE001
+        log.debug("[ai_cost] step_call_stats failed: %s", exc)
+        return None
+
+
+def report(date_from: str = "", date_to: str = "") -> dict:
+    """The Reports tab's AI-cost dashboard: months (always last 6), and - for the chosen
+    period, or this month/last 30 days without one - steps, models, days, and every run
+    with its item count and cost per item.  Never raises."""
+    out = {"months": [], "steps": [], "runs": [], "days": [], "models": []}
+    period, args = "", []
+    if date_from:
+        period += " AND created_at >= ?"
+        args.append(date_from)
+    if date_to:
+        period += " AND created_at < date(?, '+1 day')"
+        args.append(date_to)
+    out["period"] = bool(period)
+    step_window = period if period else " AND created_at >= date('now','start of month')"
+    days_window = period if period else " AND created_at >= date('now','-30 days')"
     try:
         with database._connect() as conn:
             out["months"] = [
@@ -88,21 +135,30 @@ def report() -> dict:
                 for r in conn.execute(
                     "SELECT step, COUNT(*), SUM(cost_usd), "
                     "SUM(CASE WHEN provider='openai' THEN cost_usd ELSE 0 END) "
-                    "FROM ai_cost WHERE created_at >= date('now','start of month') "
-                    "GROUP BY step ORDER BY SUM(cost_usd) DESC").fetchall()]
+                    "FROM ai_cost WHERE 1=1" + step_window +
+                    " GROUP BY step ORDER BY SUM(cost_usd) DESC", args).fetchall()]
+            out["models"] = [
+                {"model": r[0] or "?", "calls": int(r[1] or 0), "cost": round(float(r[2] or 0), 3)}
+                for r in conn.execute(
+                    "SELECT model, COUNT(*), SUM(cost_usd) FROM ai_cost WHERE 1=1" + step_window +
+                    " GROUP BY model ORDER BY SUM(cost_usd) DESC", args).fetchall()]
             out["runs"] = [
                 {"run_id": int(r[0]), "name": r[1] or f"Run {r[0]}",
-                 "cost": round(float(r[2] or 0), 3), "when": r[3] or ""}
+                 "cost": round(float(r[2] or 0), 3), "when": r[3] or "",
+                 "items": int(r[4] or 0),
+                 "per_item": round(float(r[2] or 0) / int(r[4]), 4) if r[4] else None}
                 for r in conn.execute(
                     "SELECT c.run_id, (SELECT name FROM analytics_runs ar WHERE ar.id=c.run_id), "
-                    "SUM(c.cost_usd), MAX(substr(c.created_at, 1, 10)) "
-                    "FROM ai_cost c WHERE c.run_id > 0 "
-                    "GROUP BY c.run_id ORDER BY MAX(c.created_at) DESC LIMIT 15").fetchall()]
+                    "SUM(c.cost_usd), MAX(substr(c.created_at, 1, 10)), "
+                    "(SELECT COUNT(*) FROM analytics_catalog_rows cr WHERE cr.run_id=c.run_id) "
+                    "FROM ai_cost c WHERE c.run_id > 0"
+                    + period.replace("created_at", "c.created_at") +
+                    " GROUP BY c.run_id ORDER BY MAX(c.created_at) DESC LIMIT 200", args).fetchall()]
             out["days"] = [
                 {"day": r[0], "cost": round(float(r[1] or 0), 3)}
                 for r in conn.execute(
                     "SELECT substr(created_at, 1, 10) d, SUM(cost_usd) FROM ai_cost "
-                    "WHERE created_at >= date('now','-30 days') GROUP BY d ORDER BY d").fetchall()]
+                    "WHERE 1=1" + days_window + " GROUP BY d ORDER BY d", args).fetchall()]
     except Exception as exc:  # noqa: BLE001
         log.debug("[ai_cost] report failed: %s", exc)
     return out

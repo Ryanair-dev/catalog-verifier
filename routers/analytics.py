@@ -1528,10 +1528,11 @@ def upc_info(upc: str, fetch: int = 0, vendor_title: str = "") -> dict[str, Any]
 
 
 @router.get("/ai_cost/report")
-def ai_cost_report() -> dict[str, Any]:
-    """The Reports tab's AI-cost dashboard: months, steps (this month), runs, days."""
+def ai_cost_report(date_from: str = "", date_to: str = "") -> dict[str, Any]:
+    """The Reports tab's AI-cost dashboard: months, steps, models, days, and every run with
+    its cost per item.  date_from / date_to (YYYY-MM-DD) narrow everything but months."""
     from services.analytics.ai_cost import report
-    return report()
+    return report(date_from, date_to)
 
 
 @router.post("/brand_families/add")

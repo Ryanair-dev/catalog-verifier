@@ -51,21 +51,13 @@ PRICING = {
 # --------------------------------------------------------------------------- #
 
 def _ledger_averages(model: str) -> tuple[float, float, str] | None:
-    """Real average tokens per call for this model, from our own cost ledger.
-    The hardcoded averages went stale the moment the prompt grew (350 assumed vs 3311 real:
-    the P&G run was promised $10 and cost $58, 2026-12-15) - past calls don't lie."""
-    try:
-        from services import database
-        with database._connect() as conn:
-            row = conn.execute(
-                "SELECT COUNT(*), SUM(tokens_in), SUM(tokens_out) FROM ai_cost "
-                "WHERE model=? AND step LIKE 'AI %'", (model,),
-            ).fetchone()
-        if row and row[0] and int(row[0]) >= 20:
-            n = int(row[0])
-            return float(row[1] or 0) / n, float(row[2] or 0) / n, f"average of {n} past calls"
-    except Exception:  # noqa: BLE001 - estimation must never break the page
-        pass
+    """Real average tokens per call of THIS step ('AI audit'), from the cost ledger.
+    Hardcoded averages went stale when the prompt grew (350 assumed vs 3311 real: the P&G run
+    was promised $10 and cost $58, 2026-12-15) - past calls don't lie."""
+    from services.analytics.ai_cost import step_call_stats
+    s = step_call_stats("AI audit")
+    if s:
+        return s["avg_in"], s["avg_out"], s["basis"]
     return None
 
 
@@ -81,13 +73,22 @@ def estimate_cost(candidate_count: int, model: str = "claude-sonnet-4-6") -> dic
     out_tok   = batches * avg_out
     cost_usd  = (in_tok / 1000) * price["input"] + (out_tok / 1000) * price["output"]
     duration  = batches * AVG_LATENCY_MS / MAX_WORKERS
-    return {
+    out = {
         "candidate_count":    candidate_count,
         "model":              model,
         "cost_usd_est":       round(cost_usd, 4),
         "cost_basis":         basis,
         "duration_ms_est":    int(duration),
     }
+    # an honest RANGE from the step's recent calls (p10-p90), when there is history
+    from services.analytics.ai_cost import step_call_stats
+    s = step_call_stats("AI audit")
+    if s:
+        out["cost_usd_low"] = round(batches * s["p10"], 4)
+        out["cost_usd_high"] = round(batches * s["p90"], 4)
+        out["cost_usd_est"] = round(batches * s["avg_cost_usd"], 4)
+        out["cost_basis"] = s["basis"]
+    return out
 
 
 # --------------------------------------------------------------------------- #
