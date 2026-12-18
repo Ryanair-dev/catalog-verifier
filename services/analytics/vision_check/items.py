@@ -147,7 +147,17 @@ def count_eligible(run_id: int) -> int:
 
 
 def estimate_cost(count: int) -> dict:
-    cost = count * ((AVG_INPUT_TOKENS / 1000) * PRICE["input"] + (AVG_OUTPUT_TOKENS / 1000) * PRICE["output"])
+    """Priced from the ledger's real 'AI image check' calls (one call = one item);
+    the token constants only cover a first-ever run."""
+    from services.analytics.ai_cost import step_call_stats
+    s = step_call_stats("AI image check")
+    if s:
+        cost, basis = count * s["avg_cost_usd"], s["basis"]
+        low, high = count * s["p10"], count * s["p90"]
+    else:
+        cost = count * ((AVG_INPUT_TOKENS / 1000) * PRICE["input"] + (AVG_OUTPUT_TOKENS / 1000) * PRICE["output"])
+        basis, low, high = "defaults (no history yet)", None, None
     return {"candidate_count": count, "model": CLAUDE_MODEL,
-            "cost_usd_est": round(cost, 4),
+            "cost_usd_est": round(cost, 4), "cost_basis": basis,
+            **({"cost_usd_low": round(low, 4), "cost_usd_high": round(high, 4)} if low is not None else {}),
             "duration_ms_est": int(count * AVG_LATENCY_MS / MAX_WORKERS)}

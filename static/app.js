@@ -5352,13 +5352,13 @@
       title = "Find missing rows with AI?";
       message = `Claude rebuilds the Amazon search for ${f.rows_to_send.toLocaleString()} row${f.rows_to_send === 1 ? "" : "s"} with no candidates` +
         (f.already_tried ? ` (${f.already_tried.toLocaleString()} already searched by AI are skipped)` : "") +
-        `. Estimated cost ${money(f.cost_usd)}–${money(f.cost_usd_high)} (Claude Sonnet). New candidates appear as each row finishes; you can stop at any time.`;
+        `. Estimated cost ${money(f.cost_usd)}–${money(f.cost_usd_high)}${f.cost_basis ? ", " + f.cost_basis : ""}. New candidates appear as each row finishes; you can stop at any time.`;
     } else {
       const v = est.verifier;
       if (!v.approvals_to_audit) { showToast("No unaudited approvals to check.", "info"); return; }
       title = "Audit approvals with AI?";
       message = `Claude double-checks ${v.approvals_to_audit.toLocaleString()} approval${v.approvals_to_audit === 1 ? "" : "s"}; flagged ones move to Review. ` +
-        `Estimated cost ${money(v.cost_usd)} (Claude Sonnet). You can stop at any time; what is audited is kept.`;
+        `Estimated cost ${v.cost_usd_low != null ? money(v.cost_usd_low) + "\u2013" + money(v.cost_usd_high) : money(v.cost_usd)}${v.cost_basis ? ", " + v.cost_basis : ""}. You can stop at any time; what is audited is kept.`;
     }
     const ok = await showConfirm({ title, message, confirmText: "Start", cancelText: "Cancel" });
     if (!ok) return;
@@ -5456,7 +5456,7 @@
     const ok = await showConfirm({
       title: "AI image check of approvals?",
       message: `Claude looks at the listing photos of ${n.toLocaleString()} approved pair${n === 1 ? "" : "s"} ` +
-        `(barcode-confirmed ones are skipped; estimated ${cost < 0.01 ? "<$0.01" : "~$" + cost.toFixed(2)}). ` +
+        `(barcode-confirmed ones are skipped; estimated ${est.cost_usd_low != null ? "$" + est.cost_usd_low.toFixed(2) + "\u2013$" + est.cost_usd_high.toFixed(2) : (cost < 0.01 ? "<$0.01" : "~$" + cost.toFixed(2))}${est.cost_basis ? ", " + est.cost_basis : ""}). ` +
         "Pairs whose photos look like another product get a red flag — nothing is approved or rejected by this.",
       confirmText: "Start", cancelText: "Cancel",
     });
@@ -5518,7 +5518,7 @@
     const ok = await showConfirm({
       title: "AI check Review items?",
       message: `Claude suggests approve / reject / uncertain for ${n.toLocaleString()} Review item${n === 1 ? "" : "s"} ` +
-        `(estimated ${cost < 0.01 ? "<$0.01" : "~$" + cost.toFixed(2)}${est.cost_basis ? ", " + est.cost_basis : ""}). ` +
+        `(estimated ${est.cost_usd_low != null ? "$" + est.cost_usd_low.toFixed(2) + "\u2013$" + est.cost_usd_high.toFixed(2) : (cost < 0.01 ? "<$0.01" : "~$" + cost.toFixed(2))}${est.cost_basis ? ", " + est.cost_basis : ""}). ` +
         "Nothing changes until you review the suggestions and click Apply AI decisions.",
       confirmText: "Start", cancelText: "Cancel",
     });
@@ -9101,17 +9101,41 @@
     if (tab === "ai-costs") _loadReportsAiCosts();
   }
 
+  $("#rpt-ai-apply")?.addEventListener("click", _loadReportsAiCosts);
+  $("#rpt-ai-reset")?.addEventListener("click", () => {
+    const f = $("#rpt-ai-from"), t2 = $("#rpt-ai-to");
+    if (f) f.value = "";
+    if (t2) t2.value = "";
+    _loadReportsAiCosts();
+  });
+
   async function _loadReportsAiCosts() {
     const status = $("#rpt-ai-status");
     if (status) status.textContent = "Loading…";
     try {
-      const j = await api("/api/analytics/ai_cost/report");
+      const from = $("#rpt-ai-from")?.value || "", to = $("#rpt-ai-to")?.value || "";
+      const qs = new URLSearchParams();
+      if (from) qs.set("date_from", from);
+      if (to) qs.set("date_to", to);
+      const j = await api(`/api/analytics/ai_cost/report${qs.toString() ? "?" + qs : ""}`);
       const months = j.months || [], steps = j.steps || [], runs = j.runs || [], days = j.days || [];
       const usd = v => "$" + (v || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
       // 1. this month + split
       const cur = months[0] || { total: 0, openai: 0, anthropic: 0 };
       $("#rpt-ai-month-total").textContent = usd(cur.total);
       $("#rpt-ai-month-split").textContent = `Claude ${usd(cur.anthropic)} · OpenAI ${usd(cur.openai)}`;
+      // month projection: "at this pace the month ends at ~$X" (hidden for a custom period)
+      const proj = $("#rpt-ai-projection");
+      if (proj) {
+        const now = new Date(), day = now.getDate(),
+              daysIn = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+        proj.textContent = (!j.period && day >= 3 && cur.total > 0)
+          ? `at this pace the month ends at ~${usd(cur.total / day * daysIn)}`
+          : "";
+      }
+      const modelsEl = $("#rpt-ai-models");
+      if (modelsEl) modelsEl.textContent = (j.models || [])
+        .map(m => `${m.model.replace(/-20\d{6,}$/, "")} ${usd(m.cost)}`).join(" · ");
       // 3. average per run
       const avg = runs.length ? runs.reduce((s, r) => s + (r.cost || 0), 0) / runs.length : 0;
       $("#rpt-ai-per-run").textContent = usd(avg);
@@ -9134,8 +9158,10 @@
       $("#rpt-ai-runs-tbody").innerHTML = runs.length ? runs.map(r => `
         <tr><td style="font-weight:600;color:#1e293b;">${escapeHtml(r.name)}</td>
         <td style="color:#6b7480;">${escapeHtml(r.when)}</td>
-        <td style="text-align:right;">${usd(r.cost)}</td></tr>`).join("")
-        : `<tr><td colspan="3" style="text-align:center;color:#94a3b8;padding:14px;">No runs with AI costs yet.</td></tr>`;
+        <td style="text-align:right;color:#6b7480;">${(r.items || 0).toLocaleString()}</td>
+        <td style="text-align:right;">${usd(r.cost)}</td>
+        <td style="text-align:right;color:#6b7480;">${r.per_item != null ? "$" + r.per_item.toFixed(4) : "—"}</td></tr>`).join("")
+        : `<tr><td colspan="5" style="text-align:center;color:#94a3b8;padding:14px;">No runs with AI costs in this period.</td></tr>`;
       // months table
       $("#rpt-ai-months-tbody").innerHTML = months.length ? months.map(m => `
         <tr><td style="font-weight:600;color:#1e293b;">${escapeHtml(m.month)}</td>

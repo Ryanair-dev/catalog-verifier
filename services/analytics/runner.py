@@ -2841,17 +2841,27 @@ def _verifier_pending_count(run_id: int) -> int:
 def post_run_ai_estimate(run_id: int, include_tried: bool = False) -> dict[str, Any]:
     targets, not_found, skipped = _fallback_targets(run_id, include_tried)
     pairs = _verifier_pending_count(run_id)
+    # prices from the ledger's real calls for each step; constants only before any history
+    from services.analytics.ai_cost import step_call_stats
+    _fb = step_call_stats("LLM search (query agent)")
+    _vf = step_call_stats("LLM approval verifier")
+    _fb_row = _fb["avg_cost_usd"] if _fb else POST_AI_FALLBACK_COST_ROW
+    _vf_pair = _vf["avg_cost_usd"] if _vf else POST_AI_VERIFIER_COST_PAIR
     return {
         "fallback": {
             "not_found_rows": not_found,
             "already_tried": skipped,
             "rows_to_send": len(targets),
-            "cost_usd": round(len(targets) * POST_AI_FALLBACK_COST_ROW, 4),
-            "cost_usd_high": round(len(targets) * POST_AI_FALLBACK_COST_ROW * 2, 4),
+            "cost_usd": round(len(targets) * (_fb["p10"] if _fb else _fb_row), 4),
+            "cost_usd_high": round(len(targets) * (_fb["p90"] if _fb else _fb_row * 2), 4),
+            "cost_basis": _fb["basis"] if _fb else "defaults (no history yet)",
         },
         "verifier": {
             "approvals_to_audit": pairs,
-            "cost_usd": round(pairs * POST_AI_VERIFIER_COST_PAIR, 4),
+            "cost_usd": round(pairs * _vf_pair, 4),
+            **({"cost_usd_low": round(pairs * _vf["p10"], 4),
+                "cost_usd_high": round(pairs * _vf["p90"], 4)} if _vf else {}),
+            "cost_basis": _vf["basis"] if _vf else "defaults (no history yet)",
         },
         "running": post_run_ai_running(run_id),
         "anthropic_key": bool(os.getenv("ANTHROPIC_API_KEY")),
