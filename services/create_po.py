@@ -409,6 +409,20 @@ def _existing_shadow(index: CatalogIndex, asin: str, suffix: str,
     return cands[0][1]
 
 
+def _same_sku(a: str | None, b: str | None) -> bool:
+    return bool(a) and bool(b) and _s(a).upper() == _s(b).upper()
+
+
+def _final_on_sc(final: str | None, existing: str | None, index) -> bool:
+    """Is the FINAL shadow SKU already on SellerCloud? True when it is the ASIN's
+    reused existing shadow, or when the (minted / hand-edited) name already exists."""
+    if not final:
+        return False
+    if _same_sku(final, existing):
+        return True
+    return index is not None and index.sku_exists(final)
+
+
 def derive_rows(
     items: list[dict],
     *,
@@ -524,9 +538,21 @@ def derive_rows(
             for s in (fba, fbm):        # reserve hand-edited values too
                 if s:
                     used_skus.add(s.upper())
-            # on-SC when we reused an existing shadow, or the minted name already exists
-            fba_on_sc = bool(ex_fba) or (bool(fba) and index is not None and index.sku_exists(fba))
-            fbm_on_sc = bool(ex_fbm) or (bool(fbm) and index is not None and index.sku_exists(fbm))
+            # "Already on SellerCloud" reflects the FINAL shadow SKU (after any hand
+            # edit), exactly like main_on_sc above: true when it IS the reused existing
+            # shadow, or the (minted/edited) name already exists. It used to be true
+            # whenever the ASIN had ANY existing shadow, so a user who renamed a
+            # mismatched reused shadow (e.g. old stem BAY811226 -> MDLMSC811226-FBA) to a
+            # brand-new SKU got it silently dropped from every export file (2026-12-21).
+            fba_on_sc = _final_on_sc(fba, ex_fba, index)
+            fbm_on_sc = _final_on_sc(fbm, ex_fbm, index)
+            if is_kit and ex_fba and not _same_sku(fba, ex_fba):
+                kit_value = _SHADOW_SUFFIX_RE.sub("", fba) if fba else f"{main}_QY{pack}"
+            # a reused shadow the user replaced is no longer "reused" -- no mismatch flag
+            if not _same_sku(fba, ex_fba):
+                ex_fba = None
+            if not _same_sku(fbm, ex_fbm):
+                ex_fbm = None
 
         # Flag a REUSED shadow whose own SKU stem doesn't match this row's Main --
         # confirmed live 2026-09-10: Main=MDLMSC811226 but the ASIN's existing FBA
