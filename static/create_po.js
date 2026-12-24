@@ -29,6 +29,7 @@
     brandTable: [], brandOverride: {}, brandConfirmed: {}, brandLoading: false,
     generating: false, progress: 0, review: null,
     filter: "all", query: "", editCell: null, cellOverride: {}, skuChecking: {}, openDD: null, ddReg: {}, _first: true, _lastKey: null,
+    catalog: null, waitingCatalog: false, notice: "",
     exported: false, exporting: false, aiTitles: true, exportId: "", error: "",
     theme: "light", bright: "airy",
     _focus: null,
@@ -130,6 +131,7 @@
       `<div class="cpo${_anim}">
         <div class="cpo-main">
           ${S.error ? `<div style="margin-bottom:14px;padding:12px 15px;border-radius:12px;background:var(--accent-soft);border:1px solid var(--accent);color:var(--ink);font-size:13px">⚠ ${esc(S.error)}</div>` : ""}
+          ${S.notice ? `<div style="margin-bottom:14px;padding:12px 15px;border-radius:12px;background:var(--amber-soft);border:1px solid var(--amber);color:var(--ink);font-size:13px">${esc(S.notice)}</div>` : ""}
           ${header()}
           ${stepper(effStage)}
           ${S.stage === 1 && !S.generating ? stepUpload() : ""}
@@ -149,8 +151,57 @@
       <div>
         <h1 class="cpo-hf" style="font-weight:800;font-size:27px;letter-spacing:-.03em;margin:0 0 6px;line-height:1.05">Create SKUs</h1>
         <p style="margin:0;color:var(--ink-soft);font-size:14px;max-width:620px">Upload the products you want to list, map the columns, and we generate the SellerCloud SKU families — checking the live catalog so nothing is duplicated.</p>
+        <div id="cpo-catalog">${catalogLine()}</div>
       </div>
     </div>`;
+  }
+
+  // How old the SellerCloud catalog in use is. Right after an app restart it is the
+  // copy saved by the last refresh, until the fresh one has loaded.
+  function catalogLine() {
+    const c = S.catalog;
+    if (!c) return "";
+    let ink = "var(--ink-faint)", text;
+    const when = c.at ? new Date(c.at * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
+    if (c.live) text = `SellerCloud catalog updated ${when}`;
+    else {
+      ink = "var(--amber)";
+      const next = c.error && !c.loading ? `The refresh failed: ${c.error}. It will be retried.` : "A fresh copy is loading (a few minutes).";
+      text = c.source ? `Using the SellerCloud catalog from ${when}. ${next} You can review now; export waits for the fresh copy.`
+        : `The SellerCloud catalog isn't loaded yet. ${next}`;
+    }
+    return `<div style="margin-top:8px;font-size:12.5px;font-weight:600;color:${ink}">${esc(text)}</div>`;
+  }
+
+  async function pollCatalog() {
+    try {
+      const r = await fetch("/api/create-po/catalog-status");
+      if (r.ok) S.catalog = await r.json();
+    } catch (err) { /* keep the last known state */ }
+    const el = document.getElementById("cpo-catalog");
+    if (el) el.innerHTML = catalogLine();   // in place: a full render would steal focus
+    return S.catalog;
+  }
+
+  function catalogLoop() {
+    const visible = S.root && S.root.offsetParent !== null && !document.hidden;
+    (visible ? pollCatalog() : Promise.resolve()).finally(() =>
+      setTimeout(catalogLoop, S.catalog && S.catalog.live ? 60000 : 10000));
+  }
+
+  // Resolves once the live catalog is in; throws if its refresh failed.
+  async function waitForCatalog() {
+    for (let i = 0; i < 120; i++) {   // 10 min
+      await new Promise(res => setTimeout(res, 5000));
+      const c = await pollCatalog();
+      if (c && c.live) return;
+      if (c && c.error && !c.loading) throw new Error("the fresh SellerCloud catalog could not be loaded (" + c.error + "). Try again shortly.");
+    }
+    throw new Error("the SellerCloud catalog is still loading. Try again shortly.");
+  }
+
+  function setBaseNotes(review) {
+    (review.groups || []).forEach(g => (g.rows || []).forEach(r => { r._baseNote = r.main_on_sc ? "" : (r.note || ""); }));
   }
 
   function stepper(eff) {
@@ -703,7 +754,7 @@
         <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
           <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:700;color:var(--ink-soft);cursor:pointer;user-select:none"><input type="checkbox" id="cpo-ai-titles"${S.aiTitles ? " checked" : ""} style="width:15px;height:15px;accent-color:var(--primary);cursor:pointer">✨ Improve titles with AI</label>
           <button title="Coming soon" style="display:flex;align-items:center;gap:8px;padding:12px 18px;border-radius:13px;border:1px dashed var(--border-strong);background:transparent;color:var(--ink-faint);font-weight:800;font-size:13px;cursor:not-allowed">Create directly in SellerCloud<span style="font-size:10px;font-weight:800;background:var(--panel-inset);color:var(--ink-soft);padding:2px 8px;border-radius:999px">SOON</span></button>
-          <button data-act="export" class="cpo-lift" style="display:flex;align-items:center;gap:9px;padding:13px 24px;border-radius:14px;border:none;background:linear-gradient(135deg,var(--mint),#0E8E68);color:#fff;font-weight:800;font-size:14px;cursor:${S.exporting ? "wait" : "pointer"};opacity:${S.exporting ? ".7" : "1"};box-shadow:0 12px 26px -12px var(--mint)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 20h14" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>${S.exporting ? "Improving titles…" : (S.exported ? ("✓ Exported" + (S.exportId ? " · " + S.exportId : "")) : "Export files")}</button>
+          <button data-act="export" class="cpo-lift" style="display:flex;align-items:center;gap:9px;padding:13px 24px;border-radius:14px;border:none;background:linear-gradient(135deg,var(--mint),#0E8E68);color:#fff;font-weight:800;font-size:14px;cursor:${S.exporting ? "wait" : "pointer"};opacity:${S.exporting ? ".7" : "1"};box-shadow:0 12px 26px -12px var(--mint)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 20h14" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>${S.exporting ? (S.waitingCatalog ? "Waiting for the fresh catalog…" : "Improving titles…") : (S.exported ? ("✓ Exported" + (S.exportId ? " · " + S.exportId : "")) : "Export files")}</button>
         </div>
       </div>
     </div>`;
@@ -978,7 +1029,7 @@
     S.singleBrand = ""; S.singleMfr = ""; S.singlePrefix = ""; S.singlePurchaser = ""; S.singleSourcer = "";
     S.brandOverride = {}; S.brandConfirmed = {}; S.brandTable = []; S.review = null; S.cellOverride = {};
     S.batchType = "CPG"; S.createBy = "UPC"; S.forAmazon = true; S.create = { main: true, shadow: true, kit: true };
-    S.brandMode = "single"; S.brandCol = ""; S.error = "";
+    S.brandMode = "single"; S.brandCol = ""; S.error = S.notice = "";
     render();
     loadHistory();
   }
@@ -1020,13 +1071,13 @@
     // No progress polling / re-render loop while generating — the bar is a CSS-only
     // indeterminate animation, so the screen stays perfectly still (was flickering
     // because a setInterval re-rendered the whole view 3x/sec).
-    S.error = ""; S.generating = true; render();
+    S.error = ""; S.notice = ""; S.generating = true; render();
     try {
       const j = await jpost("/api/create-po/generate", collectConfig());
       S.review = j; S.stage = 4; S.exported = false; S.cellOverride = {}; S.skuChecking = {};
       // remember each row's non-SC note so we can restore it if an edited main
       // turns out NOT to be on SellerCloud.
-      (j.groups || []).forEach(g => (g.rows || []).forEach(r => { r._baseNote = r.main_on_sc ? "" : (r.note || ""); }));
+      setBaseNotes(j);
     } catch (err) { S.error = "Generate failed: " + err.message; S.stage = 3; }
     S.generating = false; render();
   }
@@ -1047,20 +1098,37 @@
 
   async function doExport() {
     if (S.exporting) return;
-    S.error = "";
+    S.error = ""; S.notice = "";
     S.aiTitles = document.getElementById("cpo-ai-titles")?.checked !== false;
     S.exporting = true; render();
     try {
-      const r = await fetch("/api/create-po/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: S.token, edits: S.cellOverride, clean_titles: S.aiTitles }) });
-      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || ("HTTP " + r.status));
-      const j = await r.json();
+      const send = () => fetch("/api/create-po/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: S.token, edits: S.cellOverride, clean_titles: S.aiTitles }) }).then(async r => {
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || ("HTTP " + r.status));
+        return r.json();
+      });
+      const token = S.token;
+      let j = await send();
+      if (j.waiting_for_catalog) {
+        S.waitingCatalog = true; render();
+        await waitForCatalog();
+        if (S.token !== token) { S.waitingCatalog = false; return; }   // left this batch meanwhile
+        S.waitingCatalog = false; render();
+        j = await send();
+        if (j.waiting_for_catalog) throw new Error("the SellerCloud catalog is still loading. Try again shortly.");
+      }
+      if (j.catalog_changed) {
+        S.review = j.review; S.skuChecking = {}; setBaseNotes(j.review);
+        S.notice = "The fresh SellerCloud catalog changed something in this batch, so nothing was exported yet. Check the rows below, then click Export files again.";
+        S.exporting = false; render(); S.root.scrollTop = 0;
+        return;
+      }
       S.exportId = j.export_id || "";
       const files = j.files || [];
       if (!files.length) throw new Error("no files returned");
       _downloadFiles(files);
       S.exported = true; S.exporting = false; render();
       loadHistory();   // refresh so the new batch shows on the Home/upload screen
-    } catch (err) { S.error = "Export failed: " + err.message; S.exporting = false; render(); }
+    } catch (err) { S.error = "Export failed: " + err.message; S.exporting = S.waitingCatalog = false; render(); }
   }
 
   async function reExport(exportId, btn) {
@@ -1105,6 +1173,7 @@
       else positionMenu(menu, trig);
     }, true);
     render();
+    catalogLoop();
     loadHistory();   // populate the export-history list on the upload screen
   }
 

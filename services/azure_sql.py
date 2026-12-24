@@ -8,9 +8,9 @@ already consumes:
   * a brand map  { brand_lower: {brand, manufacturer, purchaser, sourcer} }
 
 This is reference-only: we PULL data to check/derive SKUs — we never write to
-SellerCloud from here. Rows are pulled once and cached in memory (30-min TTL);
-callers fall back to the local snapshot (catalog_index.local_index / brand_map)
-when Azure isn't configured or reachable.
+SellerCloud from here. Rows are cached in memory and refreshed hourly in the
+background; each good pull is also saved to disk so the first minutes after a
+restart can use the last copy (opt-in via `allow_saved`, see "saved copy" below).
 
 Connection: pure-Python pytds + an AAD token from a service principal
 (ClientSecretCredential). No ODBC driver needed. `urllib3` IPv6 is disabled just
@@ -18,11 +18,14 @@ before the token call to avoid the known login.microsoftonline.com IPv6 stall.
 """
 from __future__ import annotations
 
+import gzip
+import json
 import logging
 import os
 import threading
 import time
 from collections import Counter, defaultdict
+from pathlib import Path
 
 from services.brand_map import fordmed_email
 from services.sellercloud.catalog_index import CatalogIndex, build_from_rows
@@ -73,9 +76,15 @@ def _rows_for_company(rows: list[dict], company: str) -> list[dict]:
         return rows
     return [r for r in rows if _co_key(r.get("CompanyName")) == target]
 
-_CACHE_TTL = 1800.0   # seconds; re-pull the view at most this often
+# The hourly scheduler below is what refreshes the rows; readers keep using the
+# current copy meanwhile. This is only the ceiling for when that refresh keeps
+# failing: past it a reader pulls inline, so an Azure outage surfaces as an error
+# instead of silently serving old data. (Was a 30-min TTL until 2026-12-24, which
+# expired halfway between hourly refreshes and made a user wait ~4 min.)
+_MAX_LIVE_AGE = 3 * 3600.0
 _LOCK = threading.Lock()
-_CACHE: dict = {"at": 0.0, "rows": None}
+# live=False means the rows came from the saved copy on disk, not from Azure.
+_CACHE: dict = {"at": 0.0, "rows": None, "live": False}
 _PULL_LOCK = threading.Lock()   # serializes the expensive view pull itself (fetch_rows)
 
 _ENV_KEYS = ("AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET", "AZURE_TENANT_ID",
@@ -117,29 +126,127 @@ def _connect():
     )
 
 
-def fetch_rows(force: bool = False) -> list[dict]:
-    """Pull + cache the view rows. Keys match `build_from_rows` inputs plus
-    `_purchaser` / `_sourcer` for the brand map."""
+# ── saved copy (2026-12-24) ──────────────────────────────────────────────────
+# A cold pull takes ~4 min. The last good pull is kept on disk so a restarted app
+# can show Create SKUs right away. It is OPT-IN (`allow_saved=True`): every other
+# caller still waits for live rows, because silently using an old snapshot caused
+# real bugs before (docs/features/create_skus.md, 2026-10-07e).
+_SAVED_PATH = Path(__file__).resolve().parent.parent / "data" / "sellercloud_catalog.json.gz"
+_SAVED_MAX_AGE = 7 * 86400.0
+_SAVED_VERSION = 1
+_saved_tried = False
+
+
+def _save_rows(rows: list[dict], at: float) -> None:
+    """Best effort: a failed save must never break a good pull."""
+    if not rows:
+        return
+    tmp = _SAVED_PATH.with_name(_SAVED_PATH.name + ".tmp")
+    try:
+        _SAVED_PATH.parent.mkdir(parents=True, exist_ok=True)
+        keys = list(rows[0])
+        with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=1) as fh:
+            json.dump({"version": _SAVED_VERSION, "at": at, "keys": keys,
+                       "rows": [[r[k] for k in keys] for r in rows]}, fh)
+        os.replace(tmp, _SAVED_PATH)   # atomic: a crash mid-write keeps the old copy
+    except Exception:  # noqa: BLE001
+        log.exception("[azure_sql] could not save the catalog copy")
+
+
+def _load_saved() -> None:
+    """Fill an EMPTY cache from disk, once per process. Never replaces live rows."""
+    global _saved_tried
     with _LOCK:
-        cached = _CACHE["rows"]
-        if not force and cached is not None and (time.time() - _CACHE["at"]) < _CACHE_TTL:
-            return cached
+        if _saved_tried or _CACHE["rows"] is not None:
+            return
+        _saved_tried = True
+        try:
+            with gzip.open(_SAVED_PATH, "rt", encoding="utf-8") as fh:
+                d = json.load(fh)
+            if d["version"] != _SAVED_VERSION or time.time() - d["at"] > _SAVED_MAX_AGE:
+                return
+            keys = d["keys"]
+            rows = [dict(zip(keys, r)) for r in d["rows"]]
+            if rows:
+                _CACHE.update(rows=rows, at=d["at"], live=False)
+        except FileNotFoundError:
+            pass
+        except Exception:  # noqa: BLE001
+            log.exception("[azure_sql] saved catalog copy is unreadable, ignoring it")
+
+
+def _cached(allow_saved: bool) -> tuple[list[dict], bool, float] | None:
+    with _LOCK:
+        rows, live, at = _CACHE["rows"], _CACHE["live"], _CACHE["at"]
+    if rows is None:
+        return None
+    live = live and (time.time() - at) < _MAX_LIVE_AGE
+    return (rows, live, at) if live or allow_saved else None
+
+
+def fetch_rows_info(allow_saved: bool = False) -> tuple[list[dict], bool, float]:
+    """(rows, live, as-of time), all describing the same copy."""
+    if allow_saved:
+        _load_saved()
+    hit = _cached(allow_saved)
+    if hit:
+        if not hit[1]:
+            refresh_in_background()
+        return hit
+    rows = fetch_rows()
+    with _LOCK:
+        at = _CACHE["at"]
+    return rows, True, at
+
+
+def fetch_rows(force: bool = False) -> list[dict]:
+    """LIVE view rows (pulls when there are none). Keys match `build_from_rows`
+    inputs plus `_purchaser` / `_sourcer` for the brand map."""
+    if not force and (hit := _cached(False)):
+        return hit[0]
     # One pull at a time (2026-10-30): _LOCK only guards the cache read, so
     # every caller arriving during the ~165s cold pull at startup used to start
     # its OWN full pull in parallel (a PO P&L load right after a restart took
     # 240s). Now they wait for the pull in flight and reuse it.
     with _PULL_LOCK:
-        if not force:
-            with _LOCK:
-                cached = _CACHE["rows"]
-                if cached is not None and (time.time() - _CACHE["at"]) < _CACHE_TTL:
-                    return cached
+        if not force and (hit := _cached(False)):
+            return hit[0]
         return _pull_rows()
 
 
 def is_warm() -> bool:
-    """True once the catalog view has been pulled at least once (any age)."""
-    return _CACHE["rows"] is not None
+    """True once the LIVE view has been pulled at least once (any age)."""
+    return _CACHE["rows"] is not None and _CACHE["live"]
+
+
+def is_live() -> bool:
+    """True when fetch_rows() would return at once, without pulling."""
+    return _cached(False) is not None
+
+
+def refresh_in_background() -> None:
+    """Make sure a live pull is under way (no-op if one is, or if already live)."""
+    if is_live() or _PULL_LOCK.locked():
+        return
+
+    def run() -> None:
+        try:
+            _last_refresh["error"] = None
+            rows = fetch_rows()
+            _last_refresh["at"], _last_refresh["rows"] = time.time(), len(rows)
+        except Exception as exc:  # noqa: BLE001
+            _last_refresh["error"] = str(exc)[:300]
+            log.exception("[azure_sql] on-demand catalog refresh failed")
+
+    threading.Thread(target=run, name="azure-sql-ondemand", daemon=True).start()
+
+
+def catalog_status() -> dict:
+    """What the Create SKUs screen shows about the catalog's age."""
+    with _LOCK:
+        rows, live, at = _CACHE["rows"], _CACHE["live"], _CACHE["at"]
+    return {"live": is_live(), "source": None if rows is None else ("live" if live else "saved"),
+            "at": at or None, "loading": _PULL_LOCK.locked(), "error": _last_refresh["error"]}
 
 
 def _pull_rows() -> list[dict]:
@@ -179,21 +286,20 @@ def _pull_rows() -> list[dict]:
                     str(exc)[:120])
         rows = _pull(_COLS)
 
+    at = time.time()
     with _LOCK:
-        _CACHE["rows"], _CACHE["at"] = rows, time.time()
+        _CACHE.update(rows=rows, at=at, live=True)
+    _save_rows(rows, at)
     return rows
 
 
 # ── hourly background refresh ────────────────────────────────────────────────
-# The 30-min _CACHE_TTL above only refreshes WHEN something happens to call
-# fetch_rows() after the TTL has expired -- between calls (e.g. the hours
-# between two on-demand PO Analytics runs) the cache can sit stale well past
-# 30 min with nothing proactively refreshing it. This forces a real pull once
-# an hour regardless of demand, so any caller (PO Analytics, Create SKUs,
-# sc_reference) almost always finds an already-warm cache instead of paying
-# the ~165s pull cost inline. Mirrors services/vendor_offers_db_sync.py's
+# Forces a real pull once an hour regardless of demand, so any caller (PO
+# Analytics, Create SKUs, sc_reference) finds an already-warm cache instead of
+# paying the pull (165 s when first measured, ~4 min in 2026-12) inline. Mirrors services/vendor_offers_db_sync.py's
 # exact hourly-scheduler shape.
 INTERVAL_SECONDS = 3600
+RETRY_SECONDS = 300   # after a failed pull
 _sched_thread: threading.Thread | None = None
 _sched_stop = threading.Event()
 _sched_running = threading.Event()
@@ -201,6 +307,7 @@ _last_refresh: dict = {"at": None, "rows": None, "error": None}
 
 
 def _sched_loop() -> None:
+    _load_saved()
     while not _sched_stop.is_set():
         _sched_running.set()
         try:
@@ -219,7 +326,7 @@ def _sched_loop() -> None:
             log.exception("[azure_sql] scheduled catalog refresh failed")
         finally:
             _sched_running.clear()
-        if _sched_stop.wait(INTERVAL_SECONDS):
+        if _sched_stop.wait(RETRY_SECONDS if _last_refresh["error"] else INTERVAL_SECONDS):
             return
 
 
@@ -252,15 +359,16 @@ def scheduler_status() -> dict:
     }
 
 
-def catalog_index(company: str = "Ford Medical") -> CatalogIndex:
-    return build_from_rows(_rows_for_company(fetch_rows(), company), built_at=time.time())
+def catalog_index(company: str = "Ford Medical", rows: list[dict] | None = None) -> CatalogIndex:
+    rows = fetch_rows() if rows is None else rows
+    return build_from_rows(_rows_for_company(rows, company), built_at=time.time())
 
 
-def brand_map(company: str = "Ford Medical") -> dict[str, dict]:
+def brand_map(company: str = "Ford Medical", rows: list[dict] | None = None) -> dict[str, dict]:
     """brand_lower -> {brand, manufacturer, purchaser, sourcer} (most-common
     non-blank value per brand), restricted to `company`'s SKUs."""
     agg: dict = defaultdict(lambda: {"brand": "", "mfr": Counter(), "pur": Counter(), "src": Counter()})
-    for r in _rows_for_company(fetch_rows(), company):
+    for r in _rows_for_company(fetch_rows() if rows is None else rows, company):
         b = r["BrandName"]
         if not b:
             continue
@@ -286,12 +394,12 @@ def brand_map(company: str = "Ford Medical") -> dict[str, dict]:
             for k, e in agg.items()}
 
 
-def catalog_source(company: str = "Ford Medical") -> tuple[CatalogIndex, dict]:
-    """(CatalogIndex, brand_map) from the live view, restricted to `company`'s SKUs
-    — both derive from one cached pull. Raises on any connection/query failure so
-    callers can fall back."""
-    fetch_rows()   # prime the cache (one pull; all companies, filtered per call)
-    return catalog_index(company), brand_map(company)
+def catalog_source(company: str = "Ford Medical",
+                   allow_saved: bool = False) -> tuple[CatalogIndex, dict, bool]:
+    """(CatalogIndex, brand_map, live) restricted to `company`'s SKUs, both built
+    from the same rows. Raises on any connection/query failure."""
+    rows, live, _at = fetch_rows_info(allow_saved)
+    return catalog_index(company, rows), brand_map(company, rows), live
 
 
 def find_split_children(po_ids: list[int]) -> dict[int, list[int]]:

@@ -7,7 +7,7 @@ Read-only mirror of the live SellerCloud catalog (and, separately, a Monday.com 
 
 ## Architecture
 
-- `fetch_rows()` — pulls `[analytics].[sku_data_extended_view]` (~180k rows across all companies), 30-min in-process cache (superseded by the hourly scheduler below, which keeps it warm proactively instead of lazily). Columns include `Status` (Active/Disabled — added 2026-10-07f) and `CompanyName`.
+- `fetch_rows()` — pulls `[analytics].[sku_data_extended_view]` (~180k rows across all companies), cached in-process and refreshed by the hourly scheduler below; readers keep the current copy during a refresh. Rows older than 3 h (refresh keeps failing) are not served: the caller pulls inline, so an outage surfaces. Always LIVE rows. `fetch_rows_info(allow_saved=True)` / `catalog_source(company, allow_saved=True)` may instead return the copy saved on disk by the last good pull (`data/sellercloud_catalog.json.gz`, git-ignored, ignored after 7 days) and say so via `live=False`; only Create SKUs' review steps opt in. Columns include `Status` (Active/Disabled — added 2026-10-07f) and `CompanyName`.
 - `catalog_index(company)` / `brand_map(company)` / `catalog_source(company)` — company-scoped views over the cached rows, used by Create SKUs. `_rows_for_company(company)` filters by `CompanyName`, with a `_COMPANY_UNION` override: `"Turba"` returns the UNION of `"Ford Medical, LLC"` and `"Turba"` rows, since the vast majority of Turba's catalog is Amazon/Merchant shadow listings of a shared Ford Medical main (a pure Turba-only scope would wrongly treat that shared main as "new" for a Turba batch) — see `docs/features/create_skus.md`, 2026-10-08b.
 - `start_scheduler()` / `stop_scheduler()` / `scheduler_status()` — hourly daemon thread (mirrors `services/vendor_offers_db_sync.py`'s pattern) that force-refreshes `fetch_rows()` every hour regardless of demand, then refreshes `sc_reference`'s brand-prefix/manufacturer tables from the same pull. Wired into `main.py`'s lifespan (replaced an earlier one-shot startup-only warm thread). A failed pull is logged and retried next cycle, never crashes the thread.
 - `is_configured()` — used by callers (e.g. PO Analytics' `gather()`) to raise a clear error instead of silently degrading to a stale fallback when Azure isn't reachable (see 2026-10-07e in `docs/features/create_skus.md` — the local-snapshot fallback was removed project-wide per explicit user instruction).
@@ -17,6 +17,13 @@ Read-only mirror of the live SellerCloud catalog (and, separately, a Monday.com 
 **Honest ceiling**: an hourly refresh closes the gap between "Azure's own mirror updated" and "we noticed" — it does NOT speed up how fast Ford Medical's own Azure ETL reflects a change made directly in SellerCloud's UI, which is outside this codebase and unverified from here.
 
 ## Changelog
+
+**2026-12-24 — Saved copy for a fast start; no more 30-min expiry:**
+- User: the first Create SKUs use after every restart is slow; can everything load at startup, or would that crash the app? Loading everything at once is what caused the 2026-10-26 freeze, so the stagger stays. The catalog already loaded first, but that pull took ~4 min that morning (190,805 rows).
+- Second cause: the cache expired after 30 min but was refreshed hourly, so the first caller in the second half of each hour paid a full pull. Now `_MAX_LIVE_AGE` = 3 h.
+- Each good pull is saved to disk (atomic replace; an empty pull never overwrites it) and loaded at startup. Opt-in, because silent stale snapshots caused real bugs (2026-10-07e): PO Analytics, PO P&L, CORP SKU Review and `sc_reference` still wait for live rows, and `is_warm()` still means live.
+- A failed scheduled pull is retried after 5 min instead of an hour. New `is_live()`, `refresh_in_background()`, `catalog_status()`.
+- Tests: `tests/test_catalog_saved_copy.py`. Export behaviour: see `docs/features/create_skus.md`, same date. Needs a restart.
 
 **2026-11-27** — `_connect()` reuses one module-level `ClientSecretCredential` (`_CRED`) instead of building a new one per connect, so azure-identity's cached token (~1 h) is reused: connect 2.8 s cold -> ~1.3-1.6 s warm, for every Azure caller. Found while speeding up PO Analytics' add-PO (see `docs/features/po_analytics.md` 2026-11-27b). A changed `AZURE_CLIENT_SECRET` now needs a restart to take effect (it already did, since `.env` is read at startup).
 

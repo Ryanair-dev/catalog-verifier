@@ -22,6 +22,11 @@ SKU-generation + bulk-import tool. Full analysis, naming rules, data divergences
 
 ## Changelog
 
+**2026-12-24** — Usable right after a restart; export only ever uses the live catalog.
+- Brands / Generate / check-sku may use the saved copy of the last Azure pull (see `docs/infra/azure_sql.md`, same date). The header shows the catalog's date (`GET /create-po/catalog-status`), amber while it is the saved copy. A session switches to live as soon as live rows exist.
+- `/export` without live rows returns `{waiting_for_catalog: true}` immediately; the page polls and retries by itself. If the batch was reviewed on the saved copy, export re-derives it on the live catalog first; if the board differs it returns `{catalog_changed: true, review}` and exports nothing, the page shows the updated board, and the next click exports.
+- Tests: `tests/test_catalog_saved_copy.py`. Needs a restart + page refresh (`create_po.js?v=29`).
+
 **2026-12-21** — A hand-edited replacement for a mismatched reused FBA/FBM shadow is now exported (it was silently dropped from every file).
 - User report (a Create SKUs user, relayed): when an ASIN's existing FBA/FBM sits under a different main (old prefix), they edited the FBA/FBM so new ones matching the main get created, "yet when I export the files, there are neither the edited ones, nor the existing ones", so they had to fill the bulk file by hand.
 - Root cause (`services/create_po.py derive_rows`): `fba_on_sc = bool(ex_fba) or sku_exists(fba)`, i.e. true whenever the ASIN had ANY existing shadow, regardless of the final (edited) SKU. `build_files` skips `*_on_sc` children in bulk / kits / amz, so the edited brand-new SKU was treated as "already on SellerCloud". The UI's own `/check-sku` already showed it as new, so the review board and the export disagreed.

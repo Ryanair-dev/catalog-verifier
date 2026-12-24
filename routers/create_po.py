@@ -29,8 +29,8 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 
-def _catalog_source(company: str = "Ford Medical") -> tuple:
-    """(CatalogIndex, brand_map, source_label) for reference lookups, restricted to
+def _catalog_source(company: str = "Ford Medical", allow_saved: bool = False) -> tuple:
+    """(CatalogIndex, brand_map, live) for reference lookups, restricted to
     `company`'s own SKUs (a brand only under another company is treated as new).
 
     LIVE Azure only (2026-10-07, per explicit user instruction) — no longer falls
@@ -39,7 +39,10 @@ def _catalog_source(company: str = "Ford Medical") -> tuple:
     its source file is persistently locked (open in Excel) so it often can't even
     refresh on demand, and silently degrading to it meant Create SKUs could return
     wrong/stale matches with no visible sign anything was off. A real Azure outage
-    should surface as a clear, loud error instead."""
+    should surface as a clear, loud error instead.
+
+    `allow_saved` (2026-12-24) lets the review steps use the copy of the last Azure
+    pull right after a restart. The screen shows its age, and /export never uses it."""
     if not azure_sql.is_configured():
         raise HTTPException(
             status_code=503,
@@ -47,13 +50,13 @@ def _catalog_source(company: str = "Ford Medical") -> tuple:
                    "catalog (no local-snapshot fallback). Check AZURE_* env vars.",
         )
     try:
-        index, mapping = azure_sql.catalog_source(company)
+        index, mapping, live = azure_sql.catalog_source(company, allow_saved=allow_saved)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(
             status_code=503,
             detail=f"Live Azure catalog pull failed: {str(exc)[:200]}. Try again shortly.",
         )
-    return index, mapping, "azure"
+    return index, mapping, live
 
 
 def _session_index(sess: dict, company: str) -> tuple:
@@ -74,11 +77,21 @@ def _session_index(sess: dict, company: str) -> tuple:
     assigned to OTHER ASINs. Confirmed live against a real export
     (`Bulk_FDD199_2026-10-08.xlsx`): 6 "new" FBA SKUs it created were each
     already active on SellerCloud under a different ASIN."""
-    if sess.get("index") is not None and sess.get("index_company") == company:
+    if (sess.get("index") is not None and sess.get("index_company") == company
+            and (sess.get("index_live") or not azure_sql.is_live())):
         return sess["index"], sess["mapping"]
-    index, mapping, _src = _catalog_source(company)
+    index, mapping, live = _catalog_source(company, allow_saved=True)
     sess["index"], sess["mapping"], sess["index_company"] = index, mapping, company
+    sess["index_live"] = live
     return index, mapping
+
+
+def _resolve(sess_items: list[dict], config: dict, index, mapping: dict) -> dict:
+    return cp.resolve_brands(
+        sess_items, index=index, catalog_brand_names=index.brand_names,
+        overrides=config.get("brand_overrides"), ai_suggest=_ai_manufacturer,
+        mapping=mapping, company=config.get("company", "Ford Medical"),
+    )
 
 # token -> accumulating wizard session (rows, config, derived state). In-memory is
 # fine for this local single-user app.
@@ -89,6 +102,11 @@ _AI_CACHE: dict[str, str] = {}
 @router.get("/create-po/status")
 def status() -> dict:
     return {"sellercloud_configured": sellercloud_configured()}
+
+
+@router.get("/create-po/catalog-status")
+def catalog_status() -> dict:
+    return azure_sql.catalog_status()
 
 
 @lru_cache(maxsize=1)
@@ -270,17 +288,18 @@ def generate(body: dict = Body(...)) -> dict:
             it["brand"] = config.get("single_brand", "")
 
     index, mapping = _session_index(sess, config.get("company", "Ford Medical"))
-    brands_info = cp.resolve_brands(
-        items, index=index, catalog_brand_names=index.brand_names,
-        overrides=config.get("brand_overrides"), ai_suggest=_ai_manufacturer,
-        mapping=mapping, company=config.get("company", "Ford Medical"),
-    )
+    brands_info = _resolve(items, config, index, mapping)
     results = cp.derive_rows(items, config=config, index=index, brands=brands_info)
 
-    sess.update({"config": config, "items": items, "brands": brands_info})
+    sess.update({"config": config, "items": items, "brands": brands_info,
+                 "review_index": index, "review_live": sess["index_live"]})
+    return _review_payload(body["token"], config, results)
+
+
+def _review_payload(token: str, config: dict, results: list) -> dict:
     suf_fba, suf_fbm = cp.suffixes(config["company"])
     return {
-        "token": body["token"], "counts": cp.counts(results),
+        "token": token, "counts": cp.counts(results),
         "groups": cp.build_groups(results),
         "suffixes": {"fba": suf_fba, "fbm": suf_fbm},
     }
@@ -409,10 +428,28 @@ def export(body: dict = Body(...)) -> dict:
     sess = _require(body.get("token", ""))
     if "items" not in sess:
         raise HTTPException(400, "Run Generate before exporting.")
+    # The files create real SKUs, so they are only ever built from the live catalog.
+    # Not ready yet -> say so at once (the page polls /catalog-status and retries)
+    # rather than holding the request open for minutes.
+    if not azure_sql.is_live():
+        azure_sql.refresh_in_background()
+        return {"waiting_for_catalog": True}
+    edits = body.get("edits") or {}
+    index, mapping = _session_index(sess, sess["config"].get("company", "Ford Medical"))
+    if not sess.get("review_live", True):
+        # Reviewed on the saved copy: redo it on the live catalog, and if anything
+        # on the board changed, show that instead of exporting something unseen.
+        before = cp.derive_rows(sess["items"], config=sess["config"], index=sess["review_index"],
+                                brands=sess["brands"], edits=edits)
+        brands_info = _resolve(sess["items"], sess["config"], index, mapping)
+        after = cp.derive_rows(sess["items"], config=sess["config"], index=index,
+                               brands=brands_info, edits=edits)
+        sess.update({"brands": brands_info, "review_index": index, "review_live": True})
+        if cp.build_groups(before) != cp.build_groups(after):
+            return {"catalog_changed": True,
+                    "review": _review_payload(body["token"], sess["config"], after)}
     if body.get("clean_titles", True):
         _apply_ai_titles(sess["items"])   # sets item['clean_name']; read by build_files
-    edits = body.get("edits") or {}
-    index, _mapping = _session_index(sess, sess["config"].get("company", "Ford Medical"))
     results = cp.derive_rows(sess["items"], config=sess["config"],
                              index=index, brands=sess["brands"], edits=edits)
 
