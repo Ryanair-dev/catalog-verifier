@@ -329,6 +329,22 @@ class RowResult:
     fbm_mismatch: str | None = None
 
 
+def _gtin_core(v) -> str:
+    """The part of a barcode that identifies the product: no check digit, no GTIN-14
+    packaging digit, no padding. "" when `v` isn't a real barcode (blank, zeros, a
+    short placeholder), so it can't be used to tell two products apart."""
+    d = _digits(v)
+    if not 11 <= len(d) <= 14 or len(d.lstrip("0")) < 8:
+        return ""
+    return d.zfill(14)[1:13]
+
+
+def _different_product(upc, row: dict) -> bool:
+    """Both sides have a real barcode and they are not the same product."""
+    a, b = _gtin_core(upc), _gtin_core(row.get("UPC"))
+    return bool(a and b and a != b)
+
+
 def _main_exists(index: CatalogIndex, upc: str, mpn: str, create_by: str,
                  brand: str = "") -> list[dict]:
     """Existing MAIN SKUs for this product. Search by UPC, UPC with a leading 0,
@@ -338,7 +354,13 @@ def _main_exists(index: CatalogIndex, upc: str, mpn: str, create_by: str,
     regardless of brand. An MPN/part number is only unique WITHIN a manufacturer —
     "4284" exists for many brands — so an MPN hit only counts when it's the SAME
     brand. Without this, a Cardinal Health item (prefix CAH) matched an unrelated
-    "EMO4284"/"SMM4284" and was wrongly flagged "already on SellerCloud"."""
+    "EMO4284"/"SMM4284" and was wrongly flagged "already on SellerCloud".
+
+    Even within a brand the MPN can be a STYLE number shared by every colour and size
+    (Barefoot Dreams B503 = every CozyChic Throw), so when SKUs are created by UPC an
+    MPN hit whose barcode is a different one is a different product, not this one. It
+    still counts when either barcode is missing. Created by MPN, the MPN is the SKU's
+    identity, so it keeps matching."""
     hits = []
     d = _digits(upc)
     if d:
@@ -348,6 +370,8 @@ def _main_exists(index: CatalogIndex, upc: str, mpn: str, create_by: str,
         mpn_hits = index.main_by_mpn(mpn)
         if brand:
             mpn_hits = [r for r in mpn_hits if _brands_match(brand, _s(r.get("BrandName")))]
+        if create_by == "UPC":
+            mpn_hits = [r for r in mpn_hits if not _different_product(upc, r)]
         hits += mpn_hits
     return hits
 
@@ -452,6 +476,7 @@ def derive_rows(
         return cand
 
     results = []
+    minted: dict[str, str] = {}      # main SKU -> UPC of the row it was made for
     for it in items:
         brand = it.get("brand", "")
         if single:
@@ -583,6 +608,16 @@ def derive_rows(
             note = "New brand — manufacturer AI-suggested" if bi.ai_mfr else "New brand"
         elif is_kit:
             note = f"amz pack {pack} → kit"
+        # Prefix + last 6 digits can give two products the same name. Never silent:
+        # the row would join the other product's family.
+        if main and create_by == "UPC":
+            taken = index.by_sku.get(main.upper()) if index else None
+            if taken and _different_product(upc, taken):
+                note = (f"{main} is a different product on SellerCloud (UPC {_s(taken.get('UPC'))}). "
+                        f"Give this row its own main SKU.")
+            elif _different_product(upc, {"UPC": minted.setdefault(main.upper(), upc)}):
+                note = (f"{main} is also used by UPC {minted[main.upper()]} in this file. "
+                        f"Give this row its own main SKU.")
 
         results.append(RowResult(
             item=it, brand=brand or bi.brand, brand_status=bi.status,

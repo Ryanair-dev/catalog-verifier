@@ -22,6 +22,12 @@ SKU-generation + bulk-import tool. Full analysis, naming rules, data divergences
 
 ## Changelog
 
+**2026-12-24b** — Created by UPC: an Item ID match no longer merges products whose UPCs differ.
+- User: UPC 199562063988 "said the sku is BRF261531 and it was already created", same for many rows (Barefoot Dreams, export 945B0F). BRF261531 is a real SKU, but another colour: Item ID B503 is the style number of every CozyChic Throw. `_main_exists` accepted any same-brand MPN hit, so 31 of 59 products became `-FBA2`, `-FBA3`... of the wrong main.
+- `_different_product()` drops an MPN hit when both barcodes are real and differ (`_gtin_core` ignores padding, check digit and the GTIN-14 packaging digit). MPN still matches when either barcode is missing, and always when creating by MPN.
+- New note on the board when the minted name (prefix + last 6) already belongs to another UPC, on SellerCloud or in the same file.
+- Verified by replaying that batch: 59 products, 59 mains, the 28 correct ones unchanged. Tests: `tests/test_create_skus_shared_style_number.py`. Needs a restart.
+
 **2026-12-24** — Usable right after a restart; export only ever uses the live catalog.
 - Brands / Generate / check-sku may use the saved copy of the last Azure pull (see `docs/infra/azure_sql.md`, same date). The header shows the catalog's date (`GET /create-po/catalog-status`), amber while it is the saved copy. A session switches to live as soon as live rows exist.
 - `/export` without live rows returns `{waiting_for_catalog: true}` immediately; the page polls and retries by itself. If the batch was reviewed on the saved copy, export re-derives it on the live catalog first; if the board differs it returns `{catalog_changed: true, review}` and exports nothing, the page shows the updated board, and the next click exports.
