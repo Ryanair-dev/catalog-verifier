@@ -56,7 +56,7 @@ from services.vendor_offers_template_export import (
     _HYPERLINK_FONT, _HDR_GREY, _HDR_ALIGN, _FILLS, _FILL_DERIVED, _ACCT, _f, _storage_est,
     _sku_data_by_asin, _fba_total_by_asin, _fba_inbound_by_asin, _last_po_by_sku,
     insert_template_cols, bb_fluctuation_formula, bb_fluctuation_rule,
-    _sellersnap_30d_by_asin, _units_30d, enrich_asins, ExportCancelled,
+    _sellersnap_30d_by_asin, _units_30d, _amz_pack_by_asin, enrich_asins, ExportCancelled,
 )
 
 log = logging.getLogger(__name__)
@@ -161,13 +161,17 @@ def build_seller_template_xlsx(seller_id: str, roi_pct: float = DEFAULT_ROI_PCT,
     def pct(v):
         return z(v) / 100
 
+    # Saved Price Desk pack wins over Keepa's packageQuantity, same as the
+    # Price Desk export (user, 2026-12-24).
+    amz_pack = _amz_pack_by_asin()
+
     records: list[dict] = []
     for asin in asins:
         key = asin.strip().upper()
         k = keepa.get(key, {})
         sku = sku_by_asin.get(key, {})
         has_main = bool(sku.get("main_sku"))
-        pack = k.get("package_qty") or 1
+        pack = amz_pack.get(key) or k.get("package_qty") or 1
         try:
             pack = int(float(pack))
         except (TypeError, ValueError):

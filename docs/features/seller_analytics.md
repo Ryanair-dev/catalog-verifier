@@ -13,6 +13,8 @@ Analyzes a competitor's (or your own) FULL Amazon seller ASIN catalog, producing
 
 ## Changelog
 
+**2026-12-24** — "amz pack" now comes from the Price Desk first (`vo_asin_listings.amazon_pack_size` via `_amz_pack_by_asin()`), then Keepa's `packageQuantity`, then 1: the same order as the vendor-offer export. Before, saved packs were ignored, so B000068XM7 (a single, but Keepa says 12) got a target unit cost 12x too low. Test: `tests/test_seller_analytics_pack.py`.
+
 **2026-11-27** — "BB Fluctuation" column now uses the v2 rule (≥10% ABOVE both 30d and 90d; drops are fine) through the shared `bb_fluctuation_formula` — see `docs/features/vendor_offers.md` 2026-11-27.
 
 **2026-11-17b** — Gets the new "BB Fluctuation" column (shared layout + formula + red CF); see `docs/features/vendor_offers.md` 2026-11-17d.
