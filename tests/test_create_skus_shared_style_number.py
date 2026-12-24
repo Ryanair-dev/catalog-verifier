@@ -29,26 +29,40 @@ def test_other_colour_with_same_item_id_is_a_new_product():
         ("BRF063988", False, "BRF063988-FBA"), ("BRF063971", False, "BRF063971-FBA")]
 
 
-@pytest.mark.parametrize("sc_upc", ["808460261531", "00808460261531", "0808460261531", "10808460261538"])
-def test_same_upc_still_matches_in_any_format(sc_upc):
+@pytest.mark.parametrize("sc_upc", ["808460261531", "00808460261531", "0808460261531"])
+def test_same_upc_still_matches_with_any_zero_padding(sc_upc):
     r, = _run([_row("ODDNAME", sc_upc)], "808460261531")
     assert (r.main, r.main_on_sc) == ("ODDNAME", True)
 
 
 @pytest.mark.parametrize("sc_upc", ["", "0", "000000000000", "N/A"])
-def test_item_id_still_matches_when_sellercloud_has_no_real_upc(sc_upc):
+def test_cpg_never_matches_by_item_id_but_warns_when_sellercloud_has_no_upc(sc_upc):
     r, = _run([_row("BRFB503", sc_upc)], "199562063988")
-    assert (r.main, r.main_on_sc) == ("BRFB503", True)
+    assert (r.main, r.main_on_sc) == ("BRF063988", False)
+    assert r.note == "Possible duplicate: BRFB503 on SellerCloud has the same Item ID and no UPC"
 
 
-def test_item_id_still_matches_when_the_file_has_no_upc():
+def test_cpg_row_without_a_upc_falls_back_to_item_id():
     r, = _run([_row("BRF261531", "808460261531")], "")
     assert r.main == "BRF261531"
 
 
-def test_created_by_mpn_is_unchanged():
+def test_medical_matches_by_mpn_only():
     r, = _run([_row("BRFB503", "808460261531")], "199562063988", create_by="MPN")
     assert (r.main, r.main_on_sc) == ("BRFB503", True)
+    r, = _run([_row("BRFX9", "199562063988", mpn="X9")], "199562063988", create_by="MPN")
+    assert (r.main, r.main_on_sc) == ("BRFB503", False)
+    assert r.note == "Possible duplicate: BRFX9 on SellerCloud has the same UPC"
+
+
+def test_medical_mpn_of_another_brand_does_not_match():
+    r, = _run([_row("EMOB503", "", brand="Other Co")], "199562063988", create_by="MPN")
+    assert r.main_on_sc is False and r.note == ""
+
+
+def test_medical_row_without_an_mpn_falls_back_to_upc():
+    r, = _run([_row("ODD", "199562063988")], "199562063988", mpn="", create_by="MPN")
+    assert r.main == "ODD"
 
 
 def test_name_taken_by_another_upc_is_flagged():

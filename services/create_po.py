@@ -345,35 +345,44 @@ def _different_product(upc, row: dict) -> bool:
     return bool(a and b and a != b)
 
 
+def _mains_by_upc(index: CatalogIndex, upc: str) -> list[dict]:
+    """The same barcode is stored with a varying number of leading zeros."""
+    d = _digits(upc)
+    core = d.lstrip("0")
+    if not core:
+        return []
+    forms = dict.fromkeys([d, "0" + d] + [core.zfill(n) for n in range(len(core), 15)])
+    return [r for f in forms for r in index.main_by_upc(f)]
+
+
+def _mains_by_mpn(index: CatalogIndex, mpn: str, brand: str) -> list[dict]:
+    """Same brand only: "4284" exists for many manufacturers (a Cardinal Health item
+    once matched an unrelated "EMO4284")."""
+    hits = index.main_by_mpn(mpn) if mpn else []
+    return [r for r in hits if _brands_match(brand, _s(r.get("BrandName")))] if brand else hits
+
+
 def _main_exists(index: CatalogIndex, upc: str, mpn: str, create_by: str,
                  brand: str = "") -> list[dict]:
-    """Existing MAIN SKUs for this product. Search by UPC, UPC with a leading 0,
-    and MPN.
+    """Existing MAIN SKUs for this product, matched ONLY by the identifier the SKU is
+    created by: UPC (CPG) or MPN (Medical) -- user rule, 2026-12-24. An MPN can be a
+    style number shared by every colour (Barefoot Dreams B503), so matching a CPG row
+    by it merged different products. The other identifier is used only when the row
+    lacks the first one, which is also when the SKU is named after it."""
+    by_upc = bool(_digits(upc)) if create_by == "UPC" else not mpn
+    return _mains_by_upc(index, upc) if by_upc else _mains_by_mpn(index, mpn, brand)
 
-    UPC is a GLOBAL identifier (same barcode = same product), so a UPC hit counts
-    regardless of brand. An MPN/part number is only unique WITHIN a manufacturer —
-    "4284" exists for many brands — so an MPN hit only counts when it's the SAME
-    brand. Without this, a Cardinal Health item (prefix CAH) matched an unrelated
-    "EMO4284"/"SMM4284" and was wrongly flagged "already on SellerCloud".
 
-    Even within a brand the MPN can be a STYLE number shared by every colour and size
-    (Barefoot Dreams B503 = every CozyChic Throw), so when SKUs are created by UPC an
-    MPN hit whose barcode is a different one is a different product, not this one. It
-    still counts when either barcode is missing. Created by MPN, the MPN is the SKU's
-    identity, so it keeps matching."""
-    hits = []
-    d = _digits(upc)
-    if d:
-        hits += index.main_by_upc(d)
-        hits += index.main_by_upc("0" + d)
-    if mpn:
-        mpn_hits = index.main_by_mpn(mpn)
-        if brand:
-            mpn_hits = [r for r in mpn_hits if _brands_match(brand, _s(r.get("BrandName")))]
-        if create_by == "UPC":
-            mpn_hits = [r for r in mpn_hits if not _different_product(upc, r)]
-        hits += mpn_hits
-    return hits
+def _possible_duplicate(index: CatalogIndex, upc: str, mpn: str, create_by: str, brand: str) -> str:
+    """For a row that matched nothing: a main the OTHER identifier points to and the
+    rule above can't rule out. Shown as a note, never used as a match."""
+    if create_by == "UPC":
+        hits = [r for r in _mains_by_mpn(index, mpn, brand) if not _gtin_core(r.get("UPC"))]
+        why = "has the same Item ID and no UPC"
+    else:
+        hits = _mains_by_upc(index, upc) if _gtin_core(upc) else []
+        why = "has the same UPC"
+    return f"Possible duplicate: {_s(hits[0].get('ProductID'))} on SellerCloud {why}" if hits else ""
 
 
 def _pick_main(hits: list[dict], base_main: str) -> dict:
@@ -608,6 +617,8 @@ def derive_rows(
             note = "New brand — manufacturer AI-suggested" if bi.ai_mfr else "New brand"
         elif is_kit:
             note = f"amz pack {pack} → kit"
+        if index and main and not main_on_sc and not existing:
+            note = _possible_duplicate(index, upc, mpn, create_by, bi.brand or brand) or note
         # Prefix + last 6 digits can give two products the same name. Never silent:
         # the row would join the other product's family.
         if main and create_by == "UPC":
