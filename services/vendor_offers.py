@@ -568,6 +568,25 @@ def _upsert_offers(conn, vname: str, rows: list) -> dict:
     return {"added": after - before, "total": after, "submitted": len(rows)}
 
 
+# Hand-confirmed case sizes, {(vendor, UPC): qty/case}, for items whose file or
+# description is read wrong. Add an item here when the user corrects its case size.
+_QTY_PER_CASE_OVERRIDES: dict[tuple[str, str], int] = {
+    ("Cencora", "051131000148"): 24,   # NEXCARE MICROPORE 24CTX1/2"X10YD -- user, 2026-12-24
+}
+
+
+def _apply_case_overrides(vname: str, rows: list[dict]) -> list[dict]:
+    """Set the confirmed qty/case and re-spread the case price over it, so cost
+    stays per each. A row the loader already read correctly is unchanged."""
+    out = []
+    for r in rows:
+        qty = _QTY_PER_CASE_OVERRIDES.get((vname, r["upc"]))
+        if qty:
+            r = {**r, "cost": r["cost"] * (r.get("qty_per_case") or 1) / qty, "qty_per_case": qty}
+        out.append(r)
+    return out
+
+
 def merge_batches(vname: str, batches: list, skipped: list | None = None,
                    reset_avail: bool = False) -> dict:
     """Merge pre-parsed (stamp, rows) batches into vo_vendor_offers (§5B semantics)
@@ -590,7 +609,7 @@ def merge_batches(vname: str, batches: list, skipped: list | None = None,
     skipped = list(skipped or [])
     cleaned = []
     for stamp, rows in batches:
-        rows, dupes = dedupe_offers(rows, vname)
+        rows, dupes = dedupe_offers(_apply_case_overrides(vname, rows), vname)
         skipped += dupes
         cleaned.append((stamp, rows))
 

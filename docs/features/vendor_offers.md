@@ -19,6 +19,8 @@ A buy-side cross-vendor price comparison tool ("Price Desk") — ingests multipl
 
 ## Changelog
 
+**2026-12-24** — Hand-confirmed case sizes survive every import: `_QTY_PER_CASE_OVERRIDES` {(vendor, UPC): qty/case} in `services/vendor_offers.py`, applied in `merge_batches` (upload, mailbox and DB sync), re-spreading the price so cost stays per each. First entry: Cencora 051131000148 = 24 (`24CTX1/2"X10YD` isn't an `NxSIZE` chain, so it loaded as $39.95 / qty 1; now $1.6646 / 24). The live row was corrected in place; backup `vetter/backups/cencora_051131000148_before_2026-12-24.json`. Test: `tests/test_vendor_case_overrides.py`.
+
 **2026-12-02** — Price Desk showed stale vendor prices ("36 days behind") for ~1 in 4 vendor/UPC pairs; best offer now comes from the vendor's latest file only.
 - User: "on 792850743991 why on our price desk it says cencora is 36 days behind, when their last offer was today at 7:11AM with that item".
 - Found: Cencora had two rows for item 10229476 — key `2|10229476|792850743991|` ($5.30, qty/case blank, last seen 10-27, from the pre-mailbox loader) and `...|1` ($6.05, qty 1, avail 72, seen 12-02). `offer_key` includes `qty_per_case`, so whenever a vendor's case qty is read differently (old loader vs mailbox sync, BILO per-each vs per-case, Victory/Diamond case-size changes) a NEW row starts and the old one is never retired; `vo_vendor_best_offer` ranked ALL rows by cost, so the stale cheaper row won. Live count: 7,714 of 32,697 (upc, vendor) pairs (Victory 2,915 / BILO 2,036 / QKD 1,941 / Diamond 623 / Cencora 199), avg 39-59 days behind; e.g. BILO 000001018158 showed $2.31 (an 08-26 row divided by 12) vs today's $27.67.
