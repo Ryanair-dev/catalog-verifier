@@ -14,7 +14,7 @@
   <link rel="stylesheet" href="/static/styles.css?v=22" />
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/create_po.css?v=10" />
-  <link rel="stylesheet" href="/static/dark.css?v=4" />
+  <link rel="stylesheet" href="/static/dark.css?v=5" />
   <script>
     // App-wide theme (Settings > Appearance), applied before first paint so there is no light flash.
     try { if (localStorage.getItem("cv-theme") === "dark") document.documentElement.setAttribute("data-theme", "dark"); } catch (e) {}
@@ -1386,6 +1386,10 @@
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><rect x="7" y="12" width="3" height="6"/><rect x="12" y="8" width="3" height="10"/><rect x="17" y="5" width="3" height="13"/></svg>
             Competitor Analysis
           </button>
+          <button class="lib-type-tab" data-tools-tab="reorder" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/></svg>
+            Reorder
+          </button>
         </div>
 
         <div class="tools-page-body">
@@ -1929,6 +1933,34 @@
           </div>
           <div id="ca-summary" class="hidden" style="display:flex;flex-direction:column;gap:12px;"></div>
         </div><!-- /tools-tab-competitor -->
+
+        <div id="tools-tab-reorder" class="tools-pane hidden" style="display:flex;flex-direction:column;gap:16px;">
+          <!-- ===== Reorder Analytics (2026-12-24): logic in /static/reorder.js ===== -->
+          <div class="card" style="padding:18px;">
+            <div class="abbr-section-title" style="margin-bottom:4px;">Reorder Analytics</div>
+            <div style="font-size:11px;color:#94a3b8;margin-bottom:10px;">
+              Shows what to buy again, how much and how soon, for every SKU of a prefix or brand. Counts sales from all channels against OR33 stock, FBA stock and open POs, with multipacks converted to single units. Uses no Keepa tokens.
+            </div>
+            <div style="display:flex;gap:12px;flex-wrap:wrap;">
+              <div style="flex:1;min-width:120px;"><label for="ro-mode" style="display:block;font-size:11px;font-weight:600;color:#6b7480;margin-bottom:4px;">Report on</label>
+                <select id="ro-mode" style="width:100%;box-sizing:border-box;font-size:13px;padding:9px 12px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;"><option value="prefix">SKU prefix</option><option value="brand">Brand</option></select></div>
+              <div style="flex:3;min-width:220px;"><label id="ro-label" for="ro-value" style="display:block;font-size:11px;font-weight:600;color:#6b7480;margin-bottom:4px;">SKU prefix</label>
+                <input id="ro-value" type="text" autocomplete="off" style="width:100%;box-sizing:border-box;font-size:13px;padding:9px 12px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;" /><datalist id="ro-brands"></datalist></div>
+            </div>
+            <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-top:10px;">
+              <div style="flex:1;min-width:120px;"><label for="ro-lead" style="display:block;font-size:11px;font-weight:600;color:#6b7480;margin-bottom:4px;">Lead time (days)</label>
+                <input id="ro-lead" type="number" min="0" max="365" value="14" style="width:100%;box-sizing:border-box;font-size:13px;padding:9px 12px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;" /></div>
+              <div style="flex:1;min-width:120px;"><label for="ro-hold" style="display:block;font-size:11px;font-weight:600;color:#6b7480;margin-bottom:4px;">Stock to hold (days)</label>
+                <input id="ro-hold" type="number" min="1" max="365" value="45" style="width:100%;box-sizing:border-box;font-size:13px;padding:9px 12px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;" /></div>
+              <div style="flex:2;min-width:180px;"><label for="ro-basis" style="display:block;font-size:11px;font-weight:600;color:#6b7480;margin-bottom:4px;">Daily sales based on</label>
+                <select id="ro-basis" style="width:100%;box-sizing:border-box;font-size:13px;padding:9px 12px;border:1px solid #e2e8f0;border-radius:6px;outline:none;color:#1e293b;"><option value="avg">Average of 30 and 90 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option></select></div>
+              <button id="ro-run" class="btn btn-primary" style="white-space:nowrap;">Run Report</button>
+            </div>
+            <div id="ro-progress" class="hidden" style="margin-top:12px;font-size:12px;color:#6b7480;"></div>
+            <div id="ro-error" class="hidden" style="margin-top:12px;font-size:12px;color:#dc2626;"></div>
+          </div>
+          <div id="ro-result" class="card hidden" style="padding:18px;"></div>
+        </div><!-- /tools-tab-reorder -->
 
         </div><!-- /.tools-page-body -->
       </div><!-- /#view-tools -->
@@ -3414,7 +3446,8 @@
   <!-- Each script exactly once: a second app.js / create_po.js tag runs the whole app twice
        (two click handlers per button, e.g. two runs created per "Start run"). -->
   <script src="https://unpkg.com/@lottiefiles/lottie-player@2.0.8/dist/lottie-player.js"></script>
-  <script src="/static/app.js?v=109"></script>
+  <script src="/static/app.js?v=110"></script>
+  <script src="/static/reorder.js?v=1"></script>
   <script src="/static/families.js?v=10"></script>
   <script src="/static/create_po.js?v=29"></script>
 </body>

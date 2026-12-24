@@ -39,7 +39,7 @@ OUT = STATIC / "dark.css"
 D = 'html[data-theme="dark"]'
 
 STYLESHEETS = ["styles.css", "create_po.css"]
-INLINE_SOURCES = ["index.html", "app.js", "families.js", "create_po.js"]
+INLINE_SOURCES = ["index.html", "app.js", "families.js", "create_po.js", "reorder.js"]
 
 SURFACE = (0x1b, 0x1e, 0x25)  # cards / panels (white in light mode)
 

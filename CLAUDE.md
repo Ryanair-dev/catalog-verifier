@@ -30,6 +30,7 @@ This file is read automatically by Claude Code at the start of every session. It
 | [`pair_manager.md`](docs/features/pair_manager.md) | Pair Manager / Pair Library — manually-confirmed identifier→ASIN library, spreadsheet import/export, weekly catalog health-check job |
 | [`library.md`](docs/features/library.md) | Library (Abbreviations / Brands / Manufacturers) — vocabulary/entity knowledge, distinct from the Pair Library |
 | [`toolbox.md`](docs/features/toolbox.md) | Toolbox — Eligibility/Storage/Generic ASIN Check, Check Brand, MPN Check, Quick Search |
+| [`reorder_analytics.md`](docs/features/reorder_analytics.md) | Reorder Analytics (Toolbox tab) — what to buy again per SKU prefix or brand, from our own sales, stock and open POs |
 | [`walmart_catalog.md`](docs/features/walmart_catalog.md) | Walmart Catalog — Walmart marketplace Offer Analysis |
 | [`blacklist.md`](docs/features/blacklist.md) | Marketplace Blacklist — SKUs/Listing IDs blocked per store, stored in Azure SQL (writes!); sidebar "Blacklist" tab (iframed page). NOT the Pair-Manager `blacklisted_pairs` |
 | [`corp_sku_review.md`](docs/features/corp_sku_review.md) | CORP SKU Review — weekly Monday 08:00 ET workbook for Lalita from the Corporate Returns Monday board (Monday API) + SellerCloud + Pair Library + Offer Analysis search + Keepa; emailed |
@@ -102,6 +103,7 @@ catalog-verifier/
 │   ├── storage_fees.py              Toolbox: FBA storage fee check
 │   ├── generic_check.py             Toolbox: Generic/DOG ASIN check
 │   ├── mpn_check.py                 Toolbox: MPN → qty/case lookup
+│   ├── reorder_analytics.py         Toolbox: Reorder report for a SKU prefix or brand
 │   ├── health_check.py              Pair Library weekly catalog health-check job
 │   ├── walmart.py                   Walmart Catalog Offer Analysis
 │   ├── corp_sku_review.py           CORP SKU Review status / Run now / latest download
@@ -138,6 +140,7 @@ catalog-verifier/
 │   ├── vendor_offers_db_sync.py     Vendor Offers Azure DB sync (5 known vendors) — superseded by mailbox_sync below, kept as a manual fallback
 │   ├── vendor_offers_mailbox_sync.py  Vendor Offers: direct-from-email sync for the same 5 vendors (bypasses FBI/Azure entirely)
 │   ├── vendor_offers_template_export.py  Vendor Offers formatted Excel export + enrichment
+│   ├── reorder_analytics.py         Reorder report: sales + stock + open POs per main SKU (Azure only)
 │   ├── health_check.py              Pair Library weekly health-check job
 │   ├── generic_check.py             Toolbox Generic/DOG ASIN classification
 │   ├── storage_fees.py              Toolbox FBA storage fee computation + cache

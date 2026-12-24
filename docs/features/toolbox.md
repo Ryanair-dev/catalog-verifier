@@ -21,6 +21,8 @@ A **full page** (`#view-tools`, sidebar nav item `data-view="tools"`, since 2026
 
 ## Changelog
 
+**2026-12-24** — Eighth sub-tab, **Reorder** (`data-tools-tab="reorder"`): see `docs/features/reorder_analytics.md`.
+
 **2026-12-09** — The Toolbox is a full page in the main area again (like Vendor Offers / Reports), not a slide-in side panel.
 - User: "instead of it being a sidebar, lets switch it to the main container tab just like the price desk and the vendor offers".
 - `static/index.html`: the whole `#tools-panel` block moved (by script, content unchanged) into `<main>` as `#view-tools`, replacing the old "view-tools removed" comment; the panel header (gradient + icon badge + close button) became a standard `view-header`; the tab bar got the Reports bar's 24px side padding; the panes lost their panel scroll-box styles (`flex:1;overflow-y:auto;padding:18px 20px`) for `.tools-pane` (+ `.tools-pane-card` on ASIN / Brand / MPN Check) inside `.tools-page-body`. Sidebar item `#open-tools-btn` → `data-view="tools"` (same place, same icon). Asset versions: `styles.css?v=22`, `dark.css?v=4`, `app.js?v=97` (merged on top of Kate's PR #15, which had taken `app.js` to v=96 and changed the Quick Search scoring choices to "Cascade (new)" / "Old scorer" inside the old panel; that change was carried into the moved pane).

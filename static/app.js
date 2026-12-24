@@ -9433,6 +9433,7 @@
     $("#tools-tab-po")?.classList.toggle("hidden", tab !== "po");
     $("#tools-tab-seller")?.classList.toggle("hidden", tab !== "seller");
     $("#tools-tab-competitor")?.classList.toggle("hidden", tab !== "competitor");
+    $("#tools-tab-reorder")?.classList.toggle("hidden", tab !== "reorder");
     if (tab === "mpn") _refreshMpnSyncStatus();
     if (tab === "po") {
       // PO Analytics used to re-sync on re-entering its own view (a job keeps
