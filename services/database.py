@@ -25,13 +25,27 @@ Legacy (retained)
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 import time
 from pathlib import Path
 from typing import Any, Iterable
 
-DB_PATH = Path(__file__).resolve().parent.parent / "catalog_verifier.db"
+APP_DIR = Path(__file__).resolve().parent.parent
+
+# Where the SQLite file lives. Default: next to main.py, same as always.
+# CATALOG_DB_PATH overrides it so a container can keep the database on a
+# mounted disk that survives redeploys (e.g. /data/catalog_verifier.db).
+DB_PATH = Path(os.environ.get("CATALOG_DB_PATH") or APP_DIR / "catalog_verifier.db")
+DB_PATH.parent.mkdir(parents=True, exist_ok=True)  # the mount point may start empty
+
+# WAL needs shared-memory files and does not work on network storage (the
+# mounted Azure Files share). CATALOG_DB_JOURNAL=DELETE switches to the
+# classic journal there; anything unrecognised falls back to WAL.
+_JOURNAL = os.environ.get("CATALOG_DB_JOURNAL", "WAL").upper()
+if _JOURNAL not in ("WAL", "DELETE", "TRUNCATE", "PERSIST"):
+    _JOURNAL = "WAL"
 _LOCK = threading.Lock()
 
 # In-memory cache for flat_library() — invalidated on any write to abbreviation_library.
@@ -50,7 +64,7 @@ def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(str(DB_PATH), check_same_thread=False, timeout=15.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
-    conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute("PRAGMA journal_mode = %s;" % _JOURNAL)
     conn.execute("PRAGMA synchronous = NORMAL;")   # safe with WAL; faster fsync
     conn.execute("PRAGMA cache_size = -32768;")     # 32 MB page cache
     conn.execute("PRAGMA temp_store = MEMORY;")     # temp tables/indices in RAM
@@ -671,7 +685,7 @@ def _seed_library(conn: sqlite3.Connection) -> None:
     row = conn.execute("SELECT COUNT(*) AS n FROM abbreviation_library").fetchone()
     if row and row["n"] > 0:
         return
-    seed_path = DB_PATH.parent / "abbreviations.json"
+    seed_path = APP_DIR / "abbreviations.json"
     if not seed_path.exists():
         return
     try:
