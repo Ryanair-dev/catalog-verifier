@@ -1,0 +1,27 @@
+# Never bake these into the image.
+.git
+.github
+.claude
+.env
+.env.*
+!.env.example
+.venv
+venv
+__pycache__
+**/__pycache__
+*.pyc
+
+# Someone's live database must not ship inside an image (it is data, and
+# pushing it to a registry would leak it). The container gets its DB from
+# the mounted volume via CATALOG_DB_PATH instead.
+catalog_verifier.db
+catalog_verifier.db-journal
+catalog_verifier.db-wal
+catalog_verifier.db-shm
+*.log
+
+# Not needed at runtime.
+tests
+docs
+githooks
+review-findings.txt
