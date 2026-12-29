@@ -1,11 +1,9 @@
 # Deploying Catalog Verifier to Azure (App Service, container)
 
 Everything on the code side is already prepared: `Dockerfile`, `.dockerignore`,
-and the app reads its database path from an environment variable. This page is
-the launch checklist for the person with Azure access. Budget: ~$15–30/month
-(B1 plan + a few GB of storage).
+and the app reads its database path from an environment variable. 
 
-## 0. Sanity check locally (optional, 5 min)
+## 0. Sanity check locally 
 
 ```
 docker build -t catalog-verifier .
