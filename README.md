@@ -1,12 +1,6 @@
 # Catalog Verifier — Amazon Listing Verification
 
 A local web app that automates the vetting of CPG vendor catalog products against their Amazon listings. Built for high-volume daily use by an e-commerce ops team.
-
-Two tabs, two workflows:
-
-- **Verification** — attach a vendor catalog + Keepa/Amazon export, choose a new matcher scorer, review and export results.
-- **Analytics** — upload a catalog file, let the SP-API search engine find the ASINs for you, then vet the matches.
-
 ---
 
 ## Quick start
@@ -146,40 +140,41 @@ Five keyless sources tried in order: Open Food Facts → Open Beauty Facts → O
 ```
 catalog-verifier/
 ├── main.py                         # FastAPI entrypoint
-├── routers/
+├── Dockerfile                      # Container image (see "Deploying to Azure")
+├── routers/                        # One file per API area (~26 routers)
 │   ├── scans.py                    # Scan lifecycle, verify, AI re-check
-│   ├── verify.py                   # Single-item verify + attribute cache
 │   ├── analytics.py                # Analytics runs CRUD + verdict overrides
-│   ├── export.py                   # Excel export
-│   ├── barcode.py                  # Barcode lookup
-│   ├── pairs.py                    # Blacklist search + unlock
-│   ├── library.py                  # Abbreviation library CRUD
-│   └── settings.py                 # Thresholds
+│   ├── verify.py · export.py · barcode.py · pairs.py · library.py · settings.py
+│   ├── feedback.py                 # Report button → Monday "Match Reports" board
+│   ├── vendor_offers.py · create_po.py · reorder_analytics.py · …  # Price Desk / PO tools
+│   └── health_check.py · eligibility.py · walmart.py · …
 ├── services/
+│   ├── database.py                 # SQLite layer (auto-created on first run)
 │   ├── confidence.py               # Weighted signal scoring + ASIN floor
 │   ├── extractor.py                # Rule-based + GPT-4o attribute extraction
 │   ├── ai_recheck.py               # GPT-4o-mini second-pass verdict suggestions
 │   ├── barcode_lookup.py           # 5-source barcode chain
-│   ├── database.py                 # SQLite layer (auto-created on first run)
+│   ├── azure_sql.py                # Live SellerCloud catalog mirror (Azure SQL)
 │   ├── analytics/
 │   │   ├── runner.py               # SP-API search orchestration
-│   │   ├── matching_core/          # Weighted, Cascade, Classifier scorers + adapters
-│   │   ├── matcher.py              # Legacy matcher helpers; not used for scan verdicts
-│   │   └── parser.py              # Catalog file parsing
-│   └── spapi/
-│       ├── client.py               # SP-API HTTP client
-│       ├── auth.py                 # LWA token refresh
-│       ├── catalog.py              # SearchCatalogItems wrapper
-│       ├── config.py               # Marketplace config
-│       └── rate_limiter.py         # Token-bucket rate limiter
+│   │   ├── matching_core/          # Weighted, Cascade, Classifier scorers + LLM agents
+│   │   ├── ai_check.py             # LLM audit of Review candidates
+│   │   ├── ai_cost.py              # AI spend ledger + estimates (AI Costs tab)
+│   │   ├── upc_lookup.py           # Barcode DB lookup + agreement marks
+│   │   ├── vision_check/           # Image comparison (vendor vs Amazon)
+│   │   ├── data_cleaning/          # Amazon title cleaner + cross-run cache
+│   │   └── parser.py               # Catalog file parsing
+│   └── spapi/                      # SP-API client, LWA auth, rate limiter
 ├── static/
-│   ├── index.html                  # SPA shell
-│   ├── app.js                      # All UI logic
-│   ├── styles.css                  # Design tokens
+│   ├── index.html · app.js · styles.css   # SPA shell + all UI logic
 │   └── sample/                     # Demo data (catalog + Keepa exports)
+├── mcp_server/                     # MCP wrapper around the API (for agents/automation)
+├── blacklist/                      # Marketplace blacklist sub-app
+├── scripts/                        # Evals & maintenance (answer-sheet checks, matcher evals)
+├── tests/
 ├── abbreviations.json              # Library seed data
 ├── requirements.txt
-└── .env
+└── .env                            # Local secrets — never committed, never in the image
 ```
 
 ---
@@ -249,6 +244,40 @@ catalog-verifier/
 | `POST` | `/api/pairs/unlock` | Remove a pair from blacklist |
 | `GET/POST` | `/api/library` | Abbreviation library CRUD |
 | `GET/POST` | `/api/settings/thresholds` | Read/write verdict thresholds |
+
+---
+
+## Deploying to Azure (App Service, container)
+
+Everything on the code side is already prepared: `Dockerfile`, `.dockerignore`,
+and the app reads its database path from an environment variable. 
+
+### Sanity check locally 
+
+```
+docker build -t catalog-verifier .
+docker run --rm -p 8000:8000 --env-file .env catalog-verifier
+# open http://localhost:8000 — the app should load
+```
+
+### App settings (environment variables)
+
+Web App → Configuration → Application settings. Copy every variable the team's
+`.env` has (names are in `.env.example`: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
+`AMZ_*`, `MONDAY_API_TOKEN`, …) and add these container-specific ones:
+
+| Setting | Value | Why |
+|---|---|---|
+| `CATALOG_DB_PATH` | `/data/catalog_verifier.db` | DB lives on the mounted share, not inside the container |
+| `CATALOG_DB_JOURNAL` | `DELETE` | SQLite WAL mode does not work on network storage |
+| `WEBSITES_PORT` | `8000` | The container listens on 8000 |
+
+### Keep the existing history (optional)
+
+To carry over the runs/verdicts accumulated so far, upload the current
+`catalog_verifier.db` from the old host machine into the `cvdata` share
+(portal → storage account → File shares → Upload) **before** first start.
+Starting with no file is also fine — the app creates an empty database.
 
 ---
 
