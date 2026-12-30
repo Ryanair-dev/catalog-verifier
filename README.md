@@ -247,12 +247,13 @@ catalog-verifier/
 
 ---
 
-## Deploying to Azure (App Service, container)
+## Deploying to Azure (Container Apps)
 
-Everything on the code side is already prepared: `Dockerfile`, `.dockerignore`,
-and the app reads its database path from an environment variable. 
+The code side is ready: `Dockerfile`, `.dockerignore`, and the app reads its
+database path from an environment variable. Everything below happens in one
+resource group.
 
-### Sanity check locally 
+### Sanity check locally
 
 ```
 docker build -t catalog-verifier .
@@ -260,24 +261,62 @@ docker run --rm -p 8000:8000 --env-file .env catalog-verifier
 # open http://localhost:8000 — the app should load
 ```
 
-### App settings (environment variables)
+### 1. Push the image
 
-Web App → Configuration → Application settings. Copy every variable the team's
-`.env` has (names are in `.env.example`: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
-`AMZ_*`, `MONDAY_API_TOKEN`, …) and add these container-specific ones:
+Build and push to the container registry (create one in the resource group if
+there is none):
+
+```
+az acr login --name <registry>
+docker build -t <registry>.azurecr.io/catalog-verifier:latest .
+docker push <registry>.azurecr.io/catalog-verifier:latest
+```
+
+### 2. Storage for the database
+
+The container's own filesystem is wiped on every redeploy, so the SQLite file
+must live on mounted storage:
+
+1. Storage account → **File share** (a few GB).
+2. Container Apps **Environment** → add that share as a storage definition.
+3. In the container app: add a **volume** for it + a **volume mount** at `/data`.
+
+### 3. The container app
+
+- Image: `catalog-verifier:latest` from the registry.
+- **Ingress**: enabled, target port **8000**.
+- **Scale**: min replicas **1**, max replicas **1** — never more. The app is
+  single-process by design (SQLite + in-memory run state); two replicas would
+  corrupt the data. Scale up (bigger CPU/RAM), never out.
+
+### 4. Settings (environment variables)
+
+Secrets live in the Key Vault; the container app references them from there.
+Add every variable the team's `.env` has (names are in `.env.example`), plus
+these container-specific ones:
 
 | Setting | Value | Why |
 |---|---|---|
 | `CATALOG_DB_PATH` | `/data/catalog_verifier.db` | DB lives on the mounted share, not inside the container |
 | `CATALOG_DB_JOURNAL` | `DELETE` | SQLite WAL mode does not work on network storage |
-| `WEBSITES_PORT` | `8000` | The container listens on 8000 |
 
-### Keep the existing history (optional)
+Enter values exactly as in `.env` — no quotes, no trailing spaces.
+
+### 5. Keep the existing history (optional)
 
 To carry over the runs/verdicts accumulated so far, upload the current
-`catalog_verifier.db` from the old host machine into the `cvdata` share
+`catalog_verifier.db` from the old host machine into the file share
 (portal → storage account → File shares → Upload) **before** first start.
 Starting with no file is also fine — the app creates an empty database.
+
+### 6. Before sharing the link
+
+- Microsoft sign-in (the Entra app) must be on and required — the app has no
+  login of its own.
+- Health probe, if asked: `GET /api/health`.
+- **Stop the copy running on the old host machine** the moment the cloud one
+  is live. The app runs background jobs (mailbox sync, weekly reports, PO
+  automation) — two live copies would send emails and create reports twice.
 
 ---
 
